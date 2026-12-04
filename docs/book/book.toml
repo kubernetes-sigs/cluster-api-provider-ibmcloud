@@ -1,12 +1,11 @@
 [book]
 authors = ["The Cluster API Provider IBM Cloud Maintainers"]
 language = "en"
-multilingual = false
 src = "src"
 title = "Kubernetes Cluster API Provider IBM Cloud"
 
 [output.html]
-curly-quotes = true
+smart-punctuation = true
 git-repository-url = "https://sigs.k8s.io/cluster-api-provider-ibmcloud"
 additional-css = ["theme/css/custom.css"]
 
