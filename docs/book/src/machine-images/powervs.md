@@ -15,6 +15,7 @@ CAPIBM requires a machine boot image to be available in your PowerVS workspace. 
 
 | Region | Bucket | Object | Kubernetes Version |
 |--------|--------|--------|--------------------|
+| us-south | power-oss-bucket | [capibm-powervs-centos-streams10-1-36-5.ova.gz][streams10-1-36-5] | 1.36.5 |
 | us-south | power-oss-bucket | [capibm-powervs-centos-streams10-1-35-9.ova.gz][streams10-1-35-9] | 1.35.9 |
 | us-south | power-oss-bucket | [capibm-powervs-centos-streams10-1-34-7.ova.gz][streams10-1-34-7] | 1.34.7 |
 
@@ -35,6 +36,7 @@ Set `COS_BUCKET_NAME`, `COS_BUCKET_REGION`, and `COS_OBJECT_NAME` to the values 
 
 ---
 
+[streams10-1-36-5]: https://power-oss-bucket.s3.us-south.cloud-object-storage.appdomain.cloud/capibm-powervs-centos-streams10-1-36-5.ova.gz
 [streams10-1-35-9]: https://power-oss-bucket.s3.us-south.cloud-object-storage.appdomain.cloud/capibm-powervs-centos-streams10-1-35-9-150500-1-1-1791128145.ova.gz
 [streams10-1-34-7]: https://power-oss-bucket.s3.us-south.cloud-object-storage.appdomain.cloud/capibm-powervs-centos-streams10-1-34-7-150500-1-1-1778144615.ova.gz
 [centos-streams10-1-35-9-dhcp]: https://power-oss-bucket.s3.us-south.cloud-object-storage.appdomain.cloud/capibm-powervs-centos-streams10-1-35-9-dhcp.ova.gz
