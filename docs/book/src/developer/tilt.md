@@ -138,6 +138,100 @@ extra_args:
 
 > For a full list of supported `tilt-settings.yaml` fields, see the [CAPI Tilt settings reference](https://cluster-api.sigs.k8s.io/developer/core/tilt.html#tilt-settings-fields).
 
+### Enable tracing and metrics (PowerVS)
+
+The PowerVS controllers can emit [OpenTelemetry](https://opentelemetry.io) traces and [Prometheus](https://prometheus.io) metrics.
+
+> **Note:** Currently only the `IBMPowerVSMachine` controller is instrumented.
+
+| Signal | Activation | Details |
+|---|---|---|
+| Metrics | Always on | Served on the manager's existing `/metrics` endpoint. All metric names are prefixed with `capi_ibmcloud_powervs_`. |
+| Traces | Opt-in | Disabled unless `--otlp-endpoint` is set. Spans are exported over OTLP/gRPC (insecure) with the service name `capibm-powervs`. |
+
+The controller accepts two flags for tracing:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--otlp-endpoint` | `""` (tracing disabled) | OTLP gRPC endpoint as `host:port`, for example `tempo.observability.svc:4317`. |
+| `--trace-sampling-ratio` | `1.0` | Fraction of traces to sample (0.0–1.0). Only used when `--otlp-endpoint` is set. |
+
+#### 1. Deploy the observability stack and point the controller at Tempo
+
+Add the following to the `tilt-settings.yaml` in your **`cluster-api`** directory. This requires `helm` to be in your path.
+
+```yaml
+deploy_observability:
+  - tempo
+  - prometheus
+  - grafana
+  - loki
+  - alloy
+extra_args:
+  ibmcloud:
+    - "--otlp-endpoint=tempo.observability.svc:4317"
+    - "--trace-sampling-ratio=1.0"
+```
+
+| Tool | Purpose |
+|---|---|
+| `tempo` | Stores the traces exported by the controller. |
+| `prometheus` | Scrapes the controller metrics. |
+| `loki` | Stores controller logs. |
+| `alloy` | Ships pod logs to `loki`. |
+| `grafana` | Single UI to explore traces, metrics and logs. |
+
+Then run `tilt up` as usual. Tilt rebuilds the `ibmcloud` controller with the new arguments. If the exporter cannot be set up, the controller logs `unable to initialize telemetry tracer`.
+
+> To disable tracing again, remove the `--otlp-endpoint` argument. No other change is needed.
+
+#### 2. View traces
+
+1. Open Grafana from the link in the Tilt UI (port-forwarded to `localhost:3000`).
+2. Go to **Explore** and select the **Tempo** data source.
+3. Search for the service name `capibm-powervs`.
+
+Reconcile spans are named `powervs.IBMPowerVSMachine.Reconcile`, `powervs.IBMPowerVSMachine.reconcileNormal` and `powervs.IBMPowerVSMachine.reconcileDelete`. Log lines written inside a span are also attached to it as span events.
+
+#### 3. View metrics
+
+The Prometheus deployed by Tilt scrapes all CAPI providers, including `ibmcloud`, under the `capi-providers` job. Open Prometheus from the Tilt UI (`localhost:9090`) or use the Prometheus data source in Grafana, and query for example:
+
+```promql
+# Reconcile rate and error rate per controller
+sum by (controller, result) (rate(capi_ibmcloud_powervs_reconcile_total[5m]))
+
+# 95th percentile reconcile duration
+histogram_quantile(0.95, sum by (le, controller) (rate(capi_ibmcloud_powervs_reconcile_duration_seconds_bucket[5m])))
+
+# Why reconciles are being requeued
+sum by (controller, reason) (rate(capi_ibmcloud_powervs_requeue_total[5m]))
+```
+
+The available metrics are:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `capi_ibmcloud_powervs_reconcile_total` | Counter | `controller`, `result` (`success`/`error`) |
+| `capi_ibmcloud_powervs_reconcile_duration_seconds` | Histogram | `controller` |
+| `capi_ibmcloud_powervs_requeue_total` | Counter | `controller`, `reason` |
+| `capi_ibmcloud_powervs_machine_state` | Gauge | `namespace`, `name`, `state` |
+| `capi_ibmcloud_powervs_ibmcloud_api_call_total` | Counter | `service`, `operation`, `result` |
+| `capi_ibmcloud_powervs_ibmcloud_api_call_duration_seconds` | Histogram | `service`, `operation` |
+| `capi_ibmcloud_powervs_cache_hits_total` | Counter | `cache` |
+| `capi_ibmcloud_powervs_cache_misses_total` | Counter | `cache` |
+
+The `controller` label identifies the reconciler that produced the sample, for example `ibmpowervsmachine`.
+
+#### 4. View logs
+
+Open **Explore** in Grafana and select the **Loki** data source to query the controller logs collected by `alloy`. Add `--logging-format=json` to `extra_args.ibmcloud` if you want structured fields (see [Enable observability tools](#enable-observability-tools)). Logs written through a span logger also include the `traceID` field, which lets you jump from a log line to its trace.
+
+#### Sending traces from a locally running controller
+
+The Tiltfile port-forwards Tempo's OTLP port to your machine, so a controller started outside the cluster (for example from your IDE) can use `--otlp-endpoint=localhost:4317`.
+
+
 ---
 
 ## Create workload clusters
