@@ -25,6 +25,12 @@ import (
 	"time"
 
 	"github.com/IBM-Cloud/power-go-client/power/client/p_cloud_p_vm_instances"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/IBM-Cloud/power-go-client/power/models"
 	"github.com/IBM/go-sdk-core/v5/core"
 	"github.com/IBM/platform-services-go-sdk/resourcecontrollerv2"
@@ -655,7 +661,7 @@ func TestGetWorkspaceID(t *testing.T) {
 	for _, tc := range testCases {
 		g := NewWithT(t)
 		t.Run(tc.name, func(_ *testing.T) {
-			workspaceID, err := tc.machineScope.GetWorkspaceID()
+			workspaceID, err := tc.machineScope.GetWorkspaceID(context.Background())
 			g.Expect(workspaceID).To(Equal(tc.expectedWorkspaceID))
 			if tc.expectedError != nil {
 				g.Expect(err).To(Equal(tc.expectedError))
@@ -683,7 +689,7 @@ func TestGetWorkspaceID(t *testing.T) {
 			},
 			ResourceClient: mockRC,
 		}
-		workspaceID, err := scope.GetWorkspaceID()
+		workspaceID, err := scope.GetWorkspaceID(context.Background())
 		g.Expect(workspaceID).To(Equal("foo-id"))
 		g.Expect(err).To(BeNil())
 	})
@@ -706,7 +712,7 @@ func TestGetWorkspaceID(t *testing.T) {
 			},
 			ResourceClient: mockRC,
 		}
-		workspaceID, err := scope.GetWorkspaceID()
+		workspaceID, err := scope.GetWorkspaceID(context.Background())
 		g.Expect(workspaceID).To(BeEmpty())
 		g.Expect(err).To(HaveOccurred())
 	})
@@ -1101,7 +1107,7 @@ func TestSetProviderID(t *testing.T) {
 				},
 			},
 		}
-		err := scope.SetProviderID(providerID)
+		err := scope.SetProviderID(context.Background(), providerID)
 		g.Expect(err).To(HaveOccurred())
 	})
 
@@ -1117,7 +1123,7 @@ func TestSetProviderID(t *testing.T) {
 		}
 		scope.SetZone("us-south-1")
 		scope.SetRegion(region)
-		err := scope.SetProviderID(providerID)
+		err := scope.SetProviderID(context.Background(), providerID)
 		expected := fmt.Sprintf("ibmpowervs://%s/%s/%s/%s", scope.GetRegion(), scope.GetZone(), "foo-service-instance-id", providerID)
 		g.Expect(scope.IBMPowerVSMachine.Spec.ProviderID).To(Equal(expected))
 		g.Expect(err).To(BeNil())
@@ -2616,7 +2622,7 @@ func TestGetWorkspaceIDNilGUID(t *testing.T) {
 			},
 			ResourceClient: mockRC,
 		}
-		_, err := scope.GetWorkspaceID()
+		_, err := scope.GetWorkspaceID(context.Background())
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).To(ContainSubstring("not found or GUID is nil"))
 	})
@@ -3235,7 +3241,7 @@ func TestGetWorkspaceIDMachineSpecID(t *testing.T) {
 			},
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		id, err := scope.GetWorkspaceID()
+		id, err := scope.GetWorkspaceID(context.Background())
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(id).To(Equal("machine-spec-ws-id"))
 	})
@@ -4284,4 +4290,50 @@ func TestCreateVPCLoadBalancerPoolMemberSkipAndRequeue(t *testing.T) {
 		g.Expect(err2).To(BeNil())
 		g.Expect(pending2).To(BeFalse())
 	})
+}
+
+func setupTestSpanRecorder(t *testing.T) *tracetest.SpanRecorder {
+	t.Helper()
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(noop.NewTracerProvider())
+	})
+	return rec
+}
+
+func TestMachineScope_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	rec := setupTestSpanRecorder(t)
+	mockPowerVSClient := mock.NewMockPowerVS(mockCtrl)
+	mockPowerVSClient.EXPECT().DeleteInstance(gomock.Any(), gomock.Any()).Return(nil)
+
+	scope := &MachineScope{
+		IBMPowerVSClient: mockPowerVSClient,
+		IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-machine",
+			},
+			Status: infrav1.IBMPowerVSMachineStatus{
+				InstanceID: "inst-12345",
+			},
+		},
+		Recorder: record.NewFakeRecorder(10),
+	}
+
+	err := scope.DeleteMachine(context.Background())
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// The IBM Cloud call ends first, so its span is recorded before the parent.
+	spans := rec.Ended()
+	g.Expect(spans).To(HaveLen(2))
+	g.Expect(spans[0].Name()).To(Equal("ibmcloud.powervs.DeleteInstance"))
+	g.Expect(spans[1].Name()).To(Equal("powervs.MachineScope.DeleteMachine"))
+	g.Expect(spans[1].Attributes()).To(ContainElement(attribute.String("machine.name", "test-machine")))
+	g.Expect(spans[1].Attributes()).To(ContainElement(attribute.String("instance.id", "inst-12345")))
 }
