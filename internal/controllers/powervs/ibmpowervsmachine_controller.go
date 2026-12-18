@@ -53,12 +53,27 @@ import (
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/endpoints"
 	powervsscope "sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/scope/powervs"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/powervs"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 // loadBalancerSettleRequeueInterval is the poll interval while waiting for a VPC load balancer pool
 // update to leave the update_pending state. IBM VPC load balancers typically settle in 10–30 s;
 // 15 s avoids hammering the API while still reacting promptly.
 const loadBalancerSettleRequeueInterval = 15 * time.Second
+
+// machineControllerName is the value of the "controller" label on PowerVS machine metrics.
+const machineControllerName = "ibmpowervsmachine"
+
+// serviceNamePowerVS is the value of the "service" label on PowerVS API call metrics and spans.
+const serviceNamePowerVS = "powervs"
+
+// Requeue reasons recorded on the requeue_total metric.
+const (
+	requeueReasonWaitingForClusterInfra = "waiting_for_cluster_infrastructure"
+	requeueReasonWaitingForImage        = "waiting_for_image"
+	requeueReasonInstanceNotReady       = "instance_not_ready"
+	requeueReasonLoadBalancerPending    = "load_balancer_pending"
+)
 
 // IBMPowerVSMachineReconciler reconciles a IBMPowerVSMachine object.
 type IBMPowerVSMachineReconciler struct {
@@ -85,7 +100,14 @@ func init() {
 
 // Reconcile implements controller runtime Reconciler interface and handles reconcileation logic for IBMPowerVSMachine.
 func (r *IBMPowerVSMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) { //nolint:gocyclo
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSMachine.Reconcile",
+		telemetry.KVP("namespace", req.Namespace),
+		telemetry.KVP("name", req.Name),
+	)
+	defer done()
+
+	start := time.Now()
+	defer func() { telemetry.ObserveReconcile(machineControllerName, start, reterr) }()
 
 	log.Info("Reconciling IBMPowerVSMachine")
 	defer log.Info("Finished reconciling IBMPowerVSMachine")
@@ -202,7 +224,11 @@ func (r *IBMPowerVSMachineReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 	// Always attempt to Patch the IBMPowerVSMachine object and status after each reconciliation.
 	defer func() {
-		if err := patchIBMPowerVSMachine(ctx, patchHelper, ibmPowerVSMachine); err != nil {
+		_, patchSpan := telemetry.StartSpan(ctx, "powervs.IBMPowerVSMachine.patch")
+		err := patchIBMPowerVSMachine(ctx, patchHelper, ibmPowerVSMachine)
+		telemetry.RecordError(patchSpan, err)
+		patchSpan.End()
+		if err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
@@ -217,7 +243,8 @@ func (r *IBMPowerVSMachineReconciler) Reconcile(ctx context.Context, req ctrl.Re
 }
 
 func (r *IBMPowerVSMachineReconciler) reconcileDelete(ctx context.Context, scope *powervsscope.MachineScope) (_ ctrl.Result, reterr error) {
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSMachine.reconcileDelete")
+	defer done()
 
 	// 1. Signal that deletion is in progress
 	r.markCondition(scope, metav1.ConditionFalse, infrav1.InstanceDeletingReason, "")
@@ -226,6 +253,7 @@ func (r *IBMPowerVSMachineReconciler) reconcileDelete(ctx context.Context, scope
 	defer func() {
 		if reterr == nil {
 			log.Info("PowerVS machine deleted, removing finalizer")
+			telemetry.DeleteMachineState(scope.IBMPowerVSMachine.Namespace, scope.IBMPowerVSMachine.Name)
 			controllerutil.RemoveFinalizer(scope.IBMPowerVSMachine, infrav1.IBMPowerVSMachineFinalizer)
 		}
 	}()
@@ -260,12 +288,14 @@ func (r *IBMPowerVSMachineReconciler) reconcileDelete(ctx context.Context, scope
 }
 
 func (r *IBMPowerVSMachineReconciler) reconcileNormal(ctx context.Context, machineScope *powervsscope.MachineScope) (ctrl.Result, error) { //nolint:gocyclo
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSMachine.reconcileNormal")
+	defer done()
 
 	// 1. Gate: Wait for Infrastructure
 	if machineScope.Cluster.Status.Initialization.InfrastructureProvisioned == nil || !*machineScope.Cluster.Status.Initialization.InfrastructureProvisioned {
 		log.Info("Cluster infrastructure is not ready yet, skipping reconciliation")
 		r.markCondition(machineScope, metav1.ConditionFalse, infrav1.InstanceWaitingForClusterInfrastructureReadyReason, "")
+		telemetry.RecordRequeue(machineControllerName, requeueReasonWaitingForClusterInfra)
 		return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
 	}
 
@@ -273,6 +303,7 @@ func (r *IBMPowerVSMachineReconciler) reconcileNormal(ctx context.Context, machi
 	if machineScope.IBMPowerVSImage != nil && machineScope.IBMPowerVSImage.Status.ImageState != infrav1.PowerVSImageStateACTIVE {
 		log.Info("IBMPowerVSImage is not active yet, skipping reconciliation", "imageState", machineScope.IBMPowerVSImage.Status.ImageState)
 		r.markCondition(machineScope, metav1.ConditionFalse, infrav1.InstanceWaitingForImageReason, "")
+		telemetry.RecordRequeue(machineControllerName, requeueReasonWaitingForImage)
 		return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
 	}
 
@@ -310,12 +341,14 @@ func (r *IBMPowerVSMachineReconciler) reconcileNormal(ctx context.Context, machi
 	}
 
 	// 5. Sync Cloud State to Kubernetes Status
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetInstance")
 	instance, err := machineScope.IBMPowerVSClient.GetInstance(ctx, *machine.PvmInstanceID)
+	endAPICall(err)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if err := machineScope.SetProviderID(*machine.PvmInstanceID); err != nil {
+	if err := machineScope.SetProviderID(ctx, *machine.PvmInstanceID); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to set provider ID: %w", err)
 	}
 
@@ -325,6 +358,7 @@ func (r *IBMPowerVSMachineReconciler) reconcileNormal(ctx context.Context, machi
 
 	machineScope.SetHealth(instance.Health)
 	machineScope.SetInstanceState(instance.Status)
+	telemetry.SetMachineState(machineScope.IBMPowerVSMachine.Namespace, machineScope.IBMPowerVSMachine.Name, string(machineScope.GetInstanceState()))
 
 	// 6. Evaluate PowerVS Instance Status
 	switch machineScope.GetInstanceState() {
@@ -360,6 +394,7 @@ func (r *IBMPowerVSMachineReconciler) reconcileNormal(ctx context.Context, machi
 	// Requeue if instance is still booting up
 	if !machineScope.IsReady() {
 		log.Info("IBMPowerVSMachine instance is not ready, requeue", "state", *instance.Status)
+		telemetry.RecordRequeue(machineControllerName, requeueReasonInstanceNotReady)
 		return ctrl.Result{RequeueAfter: 2 * time.Minute}, nil
 	}
 
@@ -435,6 +470,7 @@ func (r *IBMPowerVSMachineReconciler) handleLoadBalancerPoolMemberConfiguration(
 	if pendingUpdate {
 		log.V(3).Info("VPC load balancer pool member registration incomplete, requeuing",
 			"requeueAfter", loadBalancerSettleRequeueInterval)
+		telemetry.RecordRequeue(machineControllerName, requeueReasonLoadBalancerPending)
 		return ctrl.Result{RequeueAfter: loadBalancerSettleRequeueInterval}, nil
 	}
 	return ctrl.Result{}, nil

@@ -63,6 +63,7 @@ import (
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/powervs"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/resourcecontroller"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/vpc"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 const cosURLDomain = "cloud-object-storage.appdomain.cloud"
@@ -70,6 +71,15 @@ const cosURLDomain = "cloud-object-storage.appdomain.cloud"
 // presignExpiry is the lifetime of the pre-signed ignition URL embedded in user-data.
 // One hour is enough for any reasonable bootstrap window; after expiry the URL is worthless.
 const presignExpiry = time.Hour
+
+// Values for the "service" and "cache" labels on PowerVS metrics.
+const (
+	serviceNamePowerVS            = "powervs"
+	serviceNameVPC                = "vpc"
+	serviceNameCOS                = "cos"
+	serviceNameResourceController = "resourcecontroller"
+	cacheNameSystemType           = "systemtype"
+)
 
 // zoneCacheEntry holds the supported system types and the exact time they were fetched for a specific zone.
 type zoneCacheEntry struct {
@@ -143,10 +153,16 @@ type MachineScope struct {
 }
 
 // NewMachineScope creates a new MachineScope from the supplied parameters.
-func NewMachineScope(ctx context.Context, params MachineScopeParams) (*MachineScope, error) {
+func NewMachineScope(ctx context.Context, params MachineScopeParams) (_ *MachineScope, reterr error) {
 	if err := params.validate(); err != nil {
 		return nil, err
 	}
+
+	ctx, span := telemetry.StartSpan(ctx, "powervs.NewMachineScope")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
 
 	scope := &MachineScope{
 		Client:            params.Client,
@@ -193,7 +209,10 @@ func (p *MachineScopeParams) validate() error {
 func (s *MachineScope) initClients(ctx context.Context, params *MachineScopeParams) error {
 	log := ctrl.LoggerFrom(ctx)
 
+	_, authSpan := telemetry.StartSpan(ctx, "powervs.initClients.GetAuthenticator")
 	auth, err := params.ClientBuilder.GetAuthenticator(ctx)
+	telemetry.RecordError(authSpan, err)
+	authSpan.End()
 	if err != nil {
 		return fmt.Errorf("failed to create authenticator: %w", err)
 	}
@@ -225,7 +244,10 @@ func (s *MachineScope) initClients(ctx context.Context, params *MachineScopePara
 	opts.WorkspaceID = workspaceID
 	opts.Zone = workspaceZone
 
+	_, pvsSpan := telemetry.StartSpan(ctx, "powervs.initClients.GetPowerVSClient")
 	s.IBMPowerVSClient, err = params.ClientBuilder.GetPowerVSClient(ctx, opts)
+	telemetry.RecordError(pvsSpan, err)
+	pvsSpan.End()
 	if err != nil {
 		return fmt.Errorf("failed to create PowerVS client: %w", err)
 	}
@@ -257,7 +279,7 @@ func (s *MachineScope) initClients(ctx context.Context, params *MachineScopePara
 }
 
 // resolveWorkspace figures out which workspace this machine should belong to, validates it, and returns the ID and Zone.
-func (s *MachineScope) resolveWorkspace(_ context.Context) (string, string, error) {
+func (s *MachineScope) resolveWorkspace(ctx context.Context) (string, string, error) {
 	var workspaceID, workspaceName string
 
 	// 1. Check if the Machine explicitly overrides the Workspace
@@ -283,7 +305,9 @@ func (s *MachineScope) resolveWorkspace(_ context.Context) (string, string, erro
 		ResourcePlanID: resourcecontroller.PowerVSResourcePlanID,
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 	workspace, err := s.ResourceClient.GetResourceInstanceByFilter(filter)
+	endAPICall(err)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to get PowerVS workspace details (name: %q, id: %q): %w", workspaceName, workspaceID, err)
 	}
@@ -301,7 +325,21 @@ func (s *MachineScope) resolveWorkspace(_ context.Context) (string, string, erro
 // CreateMachine creates a PowerVS machine.
 //
 //nolint:gocyclo
-func (s *MachineScope) CreateMachine(ctx context.Context) (*models.PVMInstanceReference, error) {
+func (s *MachineScope) CreateMachine(ctx context.Context) (_ *models.PVMInstanceReference, reterr error) {
+	machineName := ""
+	if s.IBMPowerVSMachine != nil {
+		machineName = s.IBMPowerVSMachine.Name
+	}
+	ctx, span := telemetry.StartSpan(ctx, "powervs.MachineScope.CreateMachine",
+		telemetry.KVP("machine.name", machineName),
+	)
+	defer func() {
+		if reterr != nil {
+			telemetry.RecordError(span, reterr)
+		}
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	machineSpec := s.IBMPowerVSMachine.Spec
 
@@ -416,7 +454,10 @@ func (s *MachineScope) CreateMachine(ctx context.Context) (*models.PVMInstanceRe
 
 	// 9. Execute Instance Creation
 	log.Info("Triggering PowerVS instance creation", "machine", s.IBMPowerVSMachine.Name)
-	if _, err := s.IBMPowerVSClient.CreateInstance(ctx, payload); err != nil {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "CreateInstance")
+	_, err = s.IBMPowerVSClient.CreateInstance(ctx, payload)
+	endAPICall(err)
+	if err != nil {
 		s.Recorder.Eventf(s.IBMPowerVSMachine, corev1.EventTypeWarning, "FailedCreateInstance", "Failed instance creation: %v", err)
 		return nil, fmt.Errorf("failed to create PowerVS instance via SDK: %w", err)
 	}
@@ -427,11 +468,30 @@ func (s *MachineScope) CreateMachine(ctx context.Context) (*models.PVMInstanceRe
 }
 
 // DeleteMachine deletes the power vs machine associated with machine instance id and service instance id.
-func (s *MachineScope) DeleteMachine(ctx context.Context) error {
-	if err := s.IBMPowerVSClient.DeleteInstance(ctx, s.IBMPowerVSMachine.Status.InstanceID); err != nil {
+func (s *MachineScope) DeleteMachine(ctx context.Context) (reterr error) {
+	machineName := ""
+	instanceID := ""
+	if s.IBMPowerVSMachine != nil {
+		machineName = s.IBMPowerVSMachine.Name
+		instanceID = s.IBMPowerVSMachine.Status.InstanceID
+	}
+	ctx, span := telemetry.StartSpan(ctx, "powervs.MachineScope.DeleteMachine",
+		telemetry.KVP("machine.name", machineName),
+		telemetry.KVP("instance.id", instanceID),
+	)
+	defer func() {
+		if reterr != nil {
+			telemetry.RecordError(span, reterr)
+		}
+		span.End()
+	}()
+
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "DeleteInstance")
+	err := s.IBMPowerVSClient.DeleteInstance(ctx, s.IBMPowerVSMachine.Status.InstanceID)
+	endAPICall(err)
+	if err != nil {
 		if isInstanceNotFound(err) {
-			log := ctrl.LoggerFrom(ctx)
-			log.Info("PowerVS instance is already deleted", "instanceID", s.IBMPowerVSMachine.Status.InstanceID)
+			ctrl.LoggerFrom(ctx).Info("PowerVS instance is already deleted", "instanceID", s.IBMPowerVSMachine.Status.InstanceID)
 			return nil
 		}
 		s.Recorder.Eventf(s.IBMPowerVSMachine, corev1.EventTypeWarning, "FailedDeleteInstance", "Failed instance deletion - %v", err)
@@ -449,7 +509,21 @@ func isInstanceNotFound(err error) bool {
 }
 
 // DeleteMachineIgnition deletes the ignition data associated with the machine.
-func (s *MachineScope) DeleteMachineIgnition(ctx context.Context) error {
+func (s *MachineScope) DeleteMachineIgnition(ctx context.Context) (reterr error) {
+	machineName := ""
+	if s.IBMPowerVSMachine != nil {
+		machineName = s.IBMPowerVSMachine.Name
+	}
+	ctx, span := telemetry.StartSpan(ctx, "powervs.MachineScope.DeleteMachineIgnition",
+		telemetry.KVP("machine.name", machineName),
+	)
+	defer func() {
+		if reterr != nil {
+			telemetry.RecordError(span, reterr)
+		}
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// 1. Guard check: If the machine isn't using Ignition, skip teardown.
@@ -468,10 +542,13 @@ func (s *MachineScope) DeleteMachineIgnition(ctx context.Context) error {
 	// 3. Delete the bootstrap key
 	key := s.bootstrapDataKey()
 
-	if _, err := s.COSClient.DeleteObject(&s3.DeleteObjectInput{
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameCOS, "DeleteObject")
+	_, err := s.COSClient.DeleteObject(&s3.DeleteObjectInput{
 		Bucket: ptr.To(bucket),
 		Key:    ptr.To(key),
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		s.Recorder.Eventf(s.IBMPowerVSMachine, corev1.EventTypeWarning, "FailedDeleteMachineIgnition", "Failed machine ignition deletion - %v", err)
 		return fmt.Errorf("failed to delete COS object %s from bucket %s: %w", key, bucket, err)
 	}
@@ -494,7 +571,21 @@ func (s *MachineScope) DeleteMachineIgnition(ctx context.Context) error {
 // Returns (pendingUpdate, err):
 //   - pendingUpdate: true when any registration is still incomplete.
 //   - err: only set for real API failures or a non-transient load balancer state.
-func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (bool, error) { //nolint:gocyclo
+func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (_ bool, reterr error) { //nolint:gocyclo
+	machineName := ""
+	if s.IBMPowerVSMachine != nil {
+		machineName = s.IBMPowerVSMachine.Name
+	}
+	ctx, span := telemetry.StartSpan(ctx, "powervs.MachineScope.CreateVPCLoadBalancerPoolMember",
+		telemetry.KVP("machine.name", machineName),
+	)
+	defer func() {
+		if reterr != nil {
+			telemetry.RecordError(span, reterr)
+		}
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	loadBalancers := make([]infrav1.LoadBalancerSource, 0)
 	if len(s.IBMPowerVSCluster.Spec.LoadBalancers) == 0 {
@@ -557,7 +648,9 @@ func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (boo
 			return false, fmt.Errorf("failed to find VPC load balancer ID")
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancer")
 		loadBalancerDetails, _, err := s.IBMVPCClient.GetLoadBalancer(&vpcv1.GetLoadBalancerOptions{ID: &lbID})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to find VPC load balancer details: %w", err)
 		}
@@ -615,7 +708,9 @@ func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (boo
 			listenerOpts := &vpcv1.GetLoadBalancerListenerOptions{}
 			listenerOpts.SetLoadBalancerID(*loadBalancerDetails.ID)
 			listenerOpts.SetID(*listenerRef.ID)
+			endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancerListener")
 			loadBalancerListener, _, err := s.IBMVPCClient.GetLoadBalancerListener(listenerOpts)
+			endAPICall(err)
 			if err != nil {
 				return false, fmt.Errorf("failed to get load balancer listener %s: %w", *listenerRef.ID, err)
 			}
@@ -685,7 +780,9 @@ func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (boo
 			listOpts := &vpcv1.ListLoadBalancerPoolMembersOptions{}
 			listOpts.SetLoadBalancerID(*loadBalancerDetails.ID)
 			listOpts.SetPoolID(*pool.ID)
+			endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "ListLoadBalancerPoolMembers")
 			existingPoolMembers, _, err := s.IBMVPCClient.ListLoadBalancerPoolMembers(listOpts)
+			endAPICall(err)
 			if err != nil {
 				return false, fmt.Errorf("failed to list %s VPC load balancer pool members: %w", *pool.Name, err)
 			}
@@ -711,7 +808,9 @@ func (s *MachineScope) CreateVPCLoadBalancerPoolMember(ctx context.Context) (boo
 			opts.SetPoolID(*pool.ID)
 			opts.SetTarget(&vpcv1.LoadBalancerPoolMemberTargetPrototype{Address: &internalIP})
 			log.V(3).Info("Creating VPC load balancer pool member", "pool", *pool.Name, "IP", internalIP, "port", targetPort)
+			endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "CreateLoadBalancerPoolMember")
 			newMember, _, err := s.IBMVPCClient.CreateLoadBalancerPoolMember(opts)
+			endAPICall(err)
 			if err != nil {
 				return false, fmt.Errorf("failed to create VPC load balancer %s pool member: %w", *loadBalancerDetails.Name, err)
 			}
@@ -837,7 +936,7 @@ func (s *MachineScope) GetZone() string {
 // 1. Machine Spec explicitly sets Workspace ID
 // 2. Machine Spec explicitly sets Workspace Name (requires IBM Cloud lookup)
 // 3. Inherit resolved Workspace ID from the Cluster Status.
-func (s *MachineScope) GetWorkspaceID() (string, error) {
+func (s *MachineScope) GetWorkspaceID(ctx context.Context) (string, error) {
 	// 1. Precedence 1: Machine Spec Workspace ID
 	if s.IBMPowerVSMachine.Spec.Workspace.ID != "" {
 		return s.IBMPowerVSMachine.Spec.Workspace.ID, nil
@@ -854,7 +953,9 @@ func (s *MachineScope) GetWorkspaceID() (string, error) {
 			ResourcePlanID: resourcecontroller.PowerVSResourcePlanID,
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 		workspace, err := s.ResourceClient.GetResourceInstanceByFilter(resourceInstance)
+		endAPICall(err)
 		if err != nil {
 			return "", fmt.Errorf("failed to lookup PowerVS workspace by name %q: %w", workspaceName, err)
 		}
@@ -875,8 +976,8 @@ func (s *MachineScope) GetWorkspaceID() (string, error) {
 }
 
 // SetProviderID will set the provider id for the machine.
-func (s *MachineScope) SetProviderID(instanceID string) error {
-	workspaceID, err := s.GetWorkspaceID()
+func (s *MachineScope) SetProviderID(ctx context.Context, instanceID string) error {
+	workspaceID, err := s.GetWorkspaceID(ctx)
 	if err != nil {
 		return err
 	}
@@ -976,11 +1077,14 @@ func (s *MachineScope) createIgnitionData(ctx context.Context, data []byte) (str
 		return "", fmt.Errorf("COS bucket name is not yet populated in cluster status. Waiting for cluster reconciler")
 	}
 
-	if _, err := s.COSClient.PutObject(&s3.PutObjectInput{
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameCOS, "PutObject")
+	_, err := s.COSClient.PutObject(&s3.PutObjectInput{
 		Body:   aws.ReadSeekCloser(bytes.NewReader(data)),
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		return "", fmt.Errorf("failed to push object to COS bucket: %w", err)
 	}
 
@@ -1056,7 +1160,9 @@ func (s *MachineScope) getImageID(ctx context.Context, image infrav1.ResourceIde
 	if image.Name == "" {
 		return "", fmt.Errorf("image reference must contain either an ID or a Name")
 	}
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListImages")
 	images, err := s.IBMPowerVSClient.ListImages(ctx)
+	endAPICall(err)
 	if images == nil || err != nil {
 		return "", fmt.Errorf("failed to get images from IBM Cloud: %w", err)
 	}
@@ -1077,7 +1183,9 @@ func (s *MachineScope) getStockImageID(ctx context.Context, image infrav1.Resour
 	if image.Name == "" {
 		return "", fmt.Errorf("stock image reference must contain either an ID or a Name")
 	}
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListStockImages")
 	stockImages, err := s.IBMPowerVSClient.ListStockImages(ctx)
+	endAPICall(err)
 	if stockImages == nil || err != nil {
 		return "", fmt.Errorf("failed to get stock images from IBM Cloud: %w", err)
 	}
@@ -1096,7 +1204,9 @@ func (s *MachineScope) getNetworkID(ctx context.Context, network infrav1.Resourc
 	}
 
 	if network.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByName")
 		net, err := s.IBMPowerVSClient.GetNetworkByName(ctx, network.Name)
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get network by name %q: %w", network.Name, err)
 		}
@@ -1111,7 +1221,9 @@ func (s *MachineScope) getNetworkID(ctx context.Context, network infrav1.Resourc
 // ensureInstanceUnique returns the existing PVMInstanceReference if an instance
 // with the given name already exists, or nil if no such instance is found.
 func (s *MachineScope) ensureInstanceUnique(ctx context.Context, instanceName string) (*models.PVMInstanceReference, error) {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListInstances")
 	instances, err := s.IBMPowerVSClient.ListInstances(ctx)
+	endAPICall(err)
 	if err != nil {
 		return nil, err
 	}
@@ -1142,6 +1254,7 @@ func (s *MachineScope) validateSystemType(ctx context.Context) (bool, []string, 
 	sysCache.mu.RUnlock()
 
 	if exists && isFresh {
+		telemetry.RecordCacheHit(cacheNameSystemType)
 		return slices.Contains(entry.supportedTypes, systemType), entry.supportedTypes, nil
 	}
 
@@ -1152,11 +1265,16 @@ func (s *MachineScope) validateSystemType(ctx context.Context) (bool, []string, 
 	// Double check inside the lock
 	entry, exists = sysCache.zonesMap[zone]
 	if exists && time.Since(entry.lastFetch) < sysCache.ttl {
+		telemetry.RecordCacheHit(cacheNameSystemType)
 		return slices.Contains(entry.supportedTypes, systemType), entry.supportedTypes, nil
 	}
 
+	telemetry.RecordCacheMiss(cacheNameSystemType)
+
 	// Fetch the specific datacenter capabilities.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetDatacenterDetails")
 	datacenter, err := s.IBMPowerVSClient.GetDatacenterDetails(ctx, zone)
+	endAPICall(err)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to get datacenter details for zone %s: %w", zone, err)
 	}
@@ -1257,7 +1375,9 @@ func (s *MachineScope) getIPFromDHCPServer(ctx context.Context, instance *models
 	}
 
 	// 3. Find the DHCP server associated with this network
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListDHCPServers")
 	dhcpServers, err := s.IBMPowerVSClient.ListDHCPServers(ctx)
+	endAPICall(err)
 	if err != nil {
 		return "", fmt.Errorf("failed to list DHCP servers: %w", err)
 	}
@@ -1274,7 +1394,9 @@ func (s *MachineScope) getIPFromDHCPServer(ctx context.Context, instance *models
 	}
 
 	// 4. Inspect the DHCP server's active leases for our MAC address
+	endAPICall = telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetDHCPServer")
 	dhcpServerDetails, err := s.IBMPowerVSClient.GetDHCPServer(ctx, dhcpServerID)
+	endAPICall(err)
 	if err != nil {
 		return "", fmt.Errorf("failed to get DHCP server details for %s: %w", dhcpServerID, err)
 	}
