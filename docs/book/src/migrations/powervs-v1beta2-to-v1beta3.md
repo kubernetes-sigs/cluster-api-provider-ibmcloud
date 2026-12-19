@@ -794,8 +794,8 @@ spec:
   sshKey: "my-ssh-key"
 
   # System Type
-  # +kubebuilder:validation:Enum:="s922";"e980";"s1022";"e1050";"e1080";""
-  systemType: "s922"
+  # +kubebuilder:validation:Enum:="e1080";"s1022";"s1122";"e1050";"Power11";""
+  systemType: "e1080"
 
   # Processor Type
   # +kubebuilder:validation:Enum:="Dedicated";"Shared";"Capped";""
@@ -847,8 +847,8 @@ spec:
   sshKey: "my-ssh-key"
 
   # System Type — pattern-based validation (no longer a strict enum)
-  # Pattern: ^[a-z][0-9]+$  (e.g. s922, e980, s1022, s1122, e1050, e1080)
-  systemType: "s922"
+  # Pattern: ^([a-z][0-9]+|Power11)$  (e.g. e1080, s1022, s1122, e1050, Power11)
+  systemType: "e1080"
 
   # Processor Type — same enum values
   # +kubebuilder:validation:Enum:="Dedicated";"Shared";"Capped";""
