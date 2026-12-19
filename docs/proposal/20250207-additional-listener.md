@@ -73,7 +73,7 @@ metadata:
     listener-selector: "port-22"
 spec:
   serviceInstanceID: "serviceInstance-id"
-  systemType: "s922"
+  systemType: "e1080"
   # Other IBMPowerVSMachineSpec fields
 ```
 

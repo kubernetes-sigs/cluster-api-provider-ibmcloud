@@ -75,7 +75,7 @@ func TestIBMPowerVSMachine_create(t *testing.T) {
 			powerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					Network: infrav1.ResourceIdentifier{
 						Name: "capi-net",
@@ -89,7 +89,7 @@ func TestIBMPowerVSMachine_create(t *testing.T) {
 			powerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					Network: infrav1.ResourceIdentifier{
 						Name: "capi-net",
@@ -106,7 +106,7 @@ func TestIBMPowerVSMachine_create(t *testing.T) {
 			powerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					Network: infrav1.ResourceIdentifier{
 						Name: "capi-net",
@@ -127,7 +127,7 @@ func TestIBMPowerVSMachine_create(t *testing.T) {
 			powerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					Network: infrav1.ResourceIdentifier{
 						Name: "capi-net",
@@ -147,7 +147,7 @@ func TestIBMPowerVSMachine_create(t *testing.T) {
 			powerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					Network: infrav1.ResourceIdentifier{
 						Name: "capi-net",
@@ -190,7 +190,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -206,7 +206,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "e980",
+					SystemType:    "e1050",
 					ProcessorType: "invalid",
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -226,7 +226,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -242,7 +242,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -263,7 +263,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -279,7 +279,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -302,7 +302,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -318,7 +318,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     int32(-8),
 					Processors:    intstr.FromString("0.25"),
@@ -338,7 +338,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -354,7 +354,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("two"),
@@ -374,7 +374,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			oldPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),
@@ -390,7 +390,7 @@ func TestIBMPowerVSMachine_update(t *testing.T) {
 			newPowerVSMachine: &infrav1.IBMPowerVSMachine{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     8,
 					Processors:    intstr.FromString("0.25"),
@@ -433,7 +433,7 @@ func TestIBMPowerVSMachine_ValidateDelete(t *testing.T) {
 		},
 		Spec: infrav1.IBMPowerVSMachineSpec{
 			Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-			SystemType:    "s922",
+			SystemType:    "e1080",
 			ProcessorType: infrav1.PowerVSProcessorTypeShared,
 			MemoryGiB:     4,
 			Processors:    intstr.FromString("0.25"),
