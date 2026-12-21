@@ -1282,7 +1282,7 @@ func Convert_v1beta3_IBMPowerVSMachineTemplateSpec_To_v1beta2_IBMPowerVSMachineT
 }
 
 func autoConvert_v1beta2_IBMPowerVSMachineTemplateStatus_To_v1beta3_IBMPowerVSMachineTemplateStatus(in *IBMPowerVSMachineTemplateStatus, out *v1beta3.IBMPowerVSMachineTemplateStatus, s conversion.Scope) error {
-	out.Capacity = *(*corev1.ResourceList)(unsafe.Pointer(&in.Capacity))
+	*out = *(*v1beta3.IBMPowerVSMachineTemplateStatus)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -1292,7 +1292,7 @@ func Convert_v1beta2_IBMPowerVSMachineTemplateStatus_To_v1beta3_IBMPowerVSMachin
 }
 
 func autoConvert_v1beta3_IBMPowerVSMachineTemplateStatus_To_v1beta2_IBMPowerVSMachineTemplateStatus(in *v1beta3.IBMPowerVSMachineTemplateStatus, out *IBMPowerVSMachineTemplateStatus, s conversion.Scope) error {
-	out.Capacity = *(*corev1.ResourceList)(unsafe.Pointer(&in.Capacity))
+	*out = *(*IBMPowerVSMachineTemplateStatus)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -1302,7 +1302,7 @@ func Convert_v1beta3_IBMPowerVSMachineTemplateStatus_To_v1beta2_IBMPowerVSMachin
 }
 
 func autoConvert_v1beta2_Ignition_To_v1beta3_Ignition(in *Ignition, out *v1beta3.Ignition, s conversion.Scope) error {
-	out.Version = in.Version
+	*out = *(*v1beta3.Ignition)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -1312,7 +1312,7 @@ func Convert_v1beta2_Ignition_To_v1beta3_Ignition(in *Ignition, out *v1beta3.Ign
 }
 
 func autoConvert_v1beta3_Ignition_To_v1beta2_Ignition(in *v1beta3.Ignition, out *Ignition, s conversion.Scope) error {
-	out.Version = in.Version
+	*out = *(*Ignition)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -1358,8 +1358,7 @@ func autoConvert_v1beta3_TransitGatewayStatus_To_v1beta2_TransitGatewayStatus(in
 }
 
 func autoConvert_v1beta2_VPCSecurityGroupPortRange_To_v1beta3_VPCSecurityGroupPortRange(in *VPCSecurityGroupPortRange, out *v1beta3.VPCSecurityGroupPortRange, s conversion.Scope) error {
-	out.MaximumPort = in.MaximumPort
-	out.MinimumPort = in.MinimumPort
+	*out = *(*v1beta3.VPCSecurityGroupPortRange)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -1369,8 +1368,7 @@ func Convert_v1beta2_VPCSecurityGroupPortRange_To_v1beta3_VPCSecurityGroupPortRa
 }
 
 func autoConvert_v1beta3_VPCSecurityGroupPortRange_To_v1beta2_VPCSecurityGroupPortRange(in *v1beta3.VPCSecurityGroupPortRange, out *VPCSecurityGroupPortRange, s conversion.Scope) error {
-	out.MaximumPort = in.MaximumPort
-	out.MinimumPort = in.MinimumPort
+	*out = *(*VPCSecurityGroupPortRange)(unsafe.Pointer(in))
 	return nil
 }
 

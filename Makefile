@@ -84,7 +84,7 @@ RELEASE_NOTES_DIR := CHANGELOG
 OUTPUT_TYPE ?= type=registry
 
 # Go
-GO_VERSION ?=1.26.10
+GO_VERSION ?=1.26.12
 GO_CONTAINER_IMAGE ?= golang:$(GO_VERSION)
 
 # Trivy
@@ -105,7 +105,7 @@ PULL_POLICY ?= Always
 # Set build time variables including version details
 LDFLAGS := $(shell ./hack/release/version.sh)
 
-KUBEBUILDER_ENVTEST_KUBERNETES_VERSION ?= 1.36.0
+KUBEBUILDER_ENVTEST_KUBERNETES_VERSION ?= 1.37.0
 
 # main controller
 CORE_IMAGE_NAME ?= cluster-api-ibmcloud-controller

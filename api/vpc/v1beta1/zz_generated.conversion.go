@@ -706,10 +706,7 @@ func autoConvert_v1beta2_NetworkInterface_To_v1beta1_NetworkInterface(in *v1beta
 }
 
 func autoConvert_v1beta1_Subnet_To_v1beta2_Subnet(in *Subnet, out *v1beta2.Subnet, s conversion.Scope) error {
-	out.Ipv4CidrBlock = (*string)(unsafe.Pointer(in.Ipv4CidrBlock))
-	out.Name = (*string)(unsafe.Pointer(in.Name))
-	out.ID = (*string)(unsafe.Pointer(in.ID))
-	out.Zone = (*string)(unsafe.Pointer(in.Zone))
+	*out = *(*v1beta2.Subnet)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -719,10 +716,7 @@ func Convert_v1beta1_Subnet_To_v1beta2_Subnet(in *Subnet, out *v1beta2.Subnet, s
 }
 
 func autoConvert_v1beta2_Subnet_To_v1beta1_Subnet(in *v1beta2.Subnet, out *Subnet, s conversion.Scope) error {
-	out.Ipv4CidrBlock = (*string)(unsafe.Pointer(in.Ipv4CidrBlock))
-	out.Name = (*string)(unsafe.Pointer(in.Name))
-	out.ID = (*string)(unsafe.Pointer(in.ID))
-	out.Zone = (*string)(unsafe.Pointer(in.Zone))
+	*out = *(*Subnet)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -732,8 +726,7 @@ func Convert_v1beta2_Subnet_To_v1beta1_Subnet(in *v1beta2.Subnet, out *Subnet, s
 }
 
 func autoConvert_v1beta1_VPC_To_v1beta2_VPC(in *VPC, out *v1beta2.VPC, s conversion.Scope) error {
-	out.ID = in.ID
-	out.Name = in.Name
+	*out = *(*v1beta2.VPC)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -743,8 +736,7 @@ func Convert_v1beta1_VPC_To_v1beta2_VPC(in *VPC, out *v1beta2.VPC, s conversion.
 }
 
 func autoConvert_v1beta2_VPC_To_v1beta1_VPC(in *v1beta2.VPC, out *VPC, s conversion.Scope) error {
-	out.ID = in.ID
-	out.Name = in.Name
+	*out = *(*VPC)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -754,9 +746,7 @@ func Convert_v1beta2_VPC_To_v1beta1_VPC(in *v1beta2.VPC, out *VPC, s conversion.
 }
 
 func autoConvert_v1beta1_VPCEndpoint_To_v1beta2_VPCEndpoint(in *VPCEndpoint, out *v1beta2.VPCEndpoint, s conversion.Scope) error {
-	out.Address = (*string)(unsafe.Pointer(in.Address))
-	out.FIPID = (*string)(unsafe.Pointer(in.FIPID))
-	out.LBID = (*string)(unsafe.Pointer(in.LBID))
+	*out = *(*v1beta2.VPCEndpoint)(unsafe.Pointer(in))
 	return nil
 }
 
@@ -766,9 +756,7 @@ func Convert_v1beta1_VPCEndpoint_To_v1beta2_VPCEndpoint(in *VPCEndpoint, out *v1
 }
 
 func autoConvert_v1beta2_VPCEndpoint_To_v1beta1_VPCEndpoint(in *v1beta2.VPCEndpoint, out *VPCEndpoint, s conversion.Scope) error {
-	out.Address = (*string)(unsafe.Pointer(in.Address))
-	out.FIPID = (*string)(unsafe.Pointer(in.FIPID))
-	out.LBID = (*string)(unsafe.Pointer(in.LBID))
+	*out = *(*VPCEndpoint)(unsafe.Pointer(in))
 	return nil
 }
 
