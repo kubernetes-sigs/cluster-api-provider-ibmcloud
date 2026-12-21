@@ -12,9 +12,9 @@ replace (
 
 require (
 	github.com/IBM-Cloud/power-go-client v1.18.0
-	github.com/IBM/go-sdk-core/v5 v5.25.4
+	github.com/IBM/go-sdk-core/v5 v5.25.5
 	github.com/IBM/ibm-cos-sdk-go v1.15.2
-	github.com/IBM/networking-go-sdk v0.56.4
+	github.com/IBM/networking-go-sdk v0.57.0
 	github.com/IBM/platform-services-go-sdk v0.103.6
 	github.com/IBM/vpc-go-sdk v0.93.0
 	github.com/blang/semver/v4 v4.0.0
@@ -33,12 +33,12 @@ require (
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
-	k8s.io/api v0.37.3
-	k8s.io/apiextensions-apiserver v0.37.3
-	k8s.io/apimachinery v0.37.3
+	k8s.io/api v0.37.4
+	k8s.io/apiextensions-apiserver v0.37.4
+	k8s.io/apimachinery v0.37.4
 	k8s.io/cli-runtime v0.30.14
-	k8s.io/client-go v0.37.3
-	k8s.io/component-base v0.37.3
+	k8s.io/client-go v0.37.4
+	k8s.io/component-base v0.37.4
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	sigs.k8s.io/cluster-api v1.15.0
@@ -199,10 +199,10 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
-	k8s.io/apiserver v0.37.3 // indirect
+	k8s.io/apiserver v0.37.4 // indirect
 	k8s.io/cluster-bootstrap v0.37.3 // indirect
 	k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098 // indirect
-	k8s.io/streaming v0.37.3 // indirect
+	k8s.io/streaming v0.37.4 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.36.0 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/kind v0.33.0 // indirect
