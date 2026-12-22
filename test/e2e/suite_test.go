@@ -27,13 +27,15 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/klog/v2"
-	capi_e2e "sigs.k8s.io/cluster-api/test/e2e"
+	capie2e "sigs.k8s.io/cluster-api/test/e2e"
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/bootstrap"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
+	"sigs.k8s.io/cluster-api/test/framework/ginkgoextensions"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	powervsinfrav1 "sigs.k8s.io/cluster-api-provider-ibmcloud/api/powervs/v1beta3"
@@ -43,12 +45,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const (
-	KubernetesVersion   = "KUBERNETES_VERSION"
-	CNIPath             = "CNI"
-	CNIResources        = "CNI_RESOURCES"
-	CustomKindNodeImage = "CUSTOM_KIND_NODE_IMAGE"
-)
+// CustomKindNodeImage is the e2e config variable holding an optional custom kind node image.
+const CustomKindNodeImage = "CUSTOM_KIND_NODE_IMAGE"
 
 // Test suite flags.
 var (
@@ -61,6 +59,10 @@ var (
 	// artifactFolder is the folder to store e2e test artifacts.
 	artifactFolder string
 
+	// alsoLogToFile enables additional logging to the 'ginkgo-log.txt' file in the artifact folder.
+	// These logs also contain timestamps.
+	alsoLogToFile bool
+
 	// skipCleanup prevents cleanup of test resources e.g. for debug purposes.
 	skipCleanup bool
 
@@ -70,6 +72,11 @@ var (
 
 // Test suite global vars.
 var (
+	ctx = ctrl.SetupSignalHandler()
+
+	// watchesCtx is used in log streaming to be able to get cancelled via cancelWatches after ending the test suite.
+	watchesCtx, cancelWatches = context.WithCancel(ctx)
+
 	// e2eConfig to be used for this test, read from configPath.
 	e2eConfig *clusterctl.E2EConfig
 
@@ -88,14 +95,28 @@ var (
 func init() {
 	flag.StringVar(&configPath, "e2e.config", "", "path to the e2e config file")
 	flag.StringVar(&artifactFolder, "e2e.artifacts-folder", "", "folder where e2e test artifact should be stored")
+	flag.BoolVar(&alsoLogToFile, "e2e.also-log-to-file", true, "if true, ginkgo logs are additionally written to the `ginkgo-log.txt` file in the artifacts folder (including timestamps)")
 	flag.BoolVar(&skipCleanup, "e2e.skip-resource-cleanup", false, "if true, the resource cleanup after tests will be skipped")
 	flag.BoolVar(&useExistingCluster, "e2e.use-existing-cluster", false, "if true, the test uses the current cluster instead of creating a new one (default discovery rules apply)")
 	flag.StringVar(&flavor, "e2e.flavor", "", "flavor of e2e tests to be run")
 }
 
 func TestE2E(t *testing.T) {
+	g := NewWithT(t)
+
 	ctrl.SetLogger(klog.Background())
+
+	// Ensure the artifacts folder exists.
+	g.Expect(os.MkdirAll(artifactFolder, 0750)).To(Succeed(), "Invalid test suite argument. Can't create e2e.artifacts-folder %q", artifactFolder)
+
 	RegisterFailHandler(Fail)
+
+	if alsoLogToFile {
+		w, err := ginkgoextensions.EnableFileLogging(filepath.Join(artifactFolder, "ginkgo-log.txt"))
+		g.Expect(err).ToNot(HaveOccurred())
+		defer w.Close()
+	}
+
 	RunSpecs(t, "capibm-e2e")
 }
 
@@ -105,16 +126,14 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// Before all ParallelNodes.
 
 	Expect(configPath).To(BeAnExistingFile(), "Invalid test suite argument. e2e.config should be an existing file.")
-	Expect(flavor).ToNot(BeNil(), "Invalid test argument. e2e.flavor should not be nil")
-	Expect(os.MkdirAll(artifactFolder, 0750)).To(Succeed(), "Invalid test suite argument. Can't create e2e.artifacts-folder %q", artifactFolder)
 
 	By("Initializing a runtime.Scheme with all the GVK relevant for this test")
 	scheme := initScheme()
 
-	By(fmt.Sprintf("Loading the e2e test configuration from %q", configPath))
+	Byf("Loading the e2e test configuration from %q", configPath)
 	e2eConfig = loadE2EConfig(configPath)
 
-	By(fmt.Sprintf("Creating a clusterctl local repository into %q", artifactFolder))
+	Byf("Creating a clusterctl local repository into %q", artifactFolder)
 	clusterctlConfigPath = createClusterctlLocalRepository(e2eConfig, filepath.Join(artifactFolder, "repository"))
 
 	By("Setting up the bootstrap cluster")
@@ -153,11 +172,37 @@ var _ = SynchronizedAfterSuite(func() {
 }, func() {
 	// After all ParallelNodes.
 
+	By("Dumping the Pods of the bootstrap cluster")
+	dumpBootstrapClusterPods(ctx, artifactFolder, bootstrapClusterProxy)
+
 	By("Tearing down the management cluster")
 	if !skipCleanup {
 		tearDown(bootstrapClusterProvider, bootstrapClusterProxy)
 	}
 })
+
+// dumpBootstrapClusterPods dumps all the Pods of the bootstrap cluster so that provider Pods
+// that failed to start (e.g. during clusterctl init) are captured in the artifacts.
+func dumpBootstrapClusterPods(ctx context.Context, artifactFolder string, clusterProxy framework.ClusterProxy) {
+	if clusterProxy == nil {
+		return
+	}
+
+	framework.DumpResourcesForCluster(ctx, framework.DumpResourcesForClusterInput{
+		Lister:  clusterProxy.GetClient(),
+		LogPath: filepath.Join(artifactFolder, "clusters", clusterProxy.GetName(), "resources"),
+		Resources: []framework.DumpNamespaceAndGVK{
+			{
+				GVK: corev1.SchemeGroupVersion.WithKind("Pod"),
+			},
+		},
+	})
+}
+
+// Byf is a formatted version of ginkgo's By.
+func Byf(format string, a ...any) {
+	By(fmt.Sprintf(format, a...))
+}
 
 func initScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
@@ -169,7 +214,7 @@ func initScheme() *runtime.Scheme {
 }
 
 func loadE2EConfig(configPath string) *clusterctl.E2EConfig {
-	config := clusterctl.LoadE2EConfig(context.TODO(), clusterctl.LoadE2EConfigInput{ConfigPath: configPath})
+	config := clusterctl.LoadE2EConfig(ctx, clusterctl.LoadE2EConfigInput{ConfigPath: configPath})
 	Expect(config).ToNot(BeNil(), "Failed to load E2E config from %s", configPath)
 
 	return config
@@ -182,12 +227,12 @@ func createClusterctlLocalRepository(config *clusterctl.E2EConfig, repositoryFol
 	}
 
 	// Ensuring a CNI file is defined in the config and register a FileTransformation to inject the referenced file as in place of the CNI_RESOURCES envSubst variable.
-	Expect(config.Variables).To(HaveKey(capi_e2e.CNIPath), "Missing %s variable in the config", capi_e2e.CNIPath)
-	cniPath := config.MustGetVariable(capi_e2e.CNIPath)
-	Expect(cniPath).To(BeAnExistingFile(), "The %s variable should resolve to an existing file", capi_e2e.CNIPath)
-	createRepositoryInput.RegisterClusterResourceSetConfigMapTransformation(cniPath, capi_e2e.CNIResources)
+	Expect(config.Variables).To(HaveKey(capie2e.CNIPath), "Missing %s variable in the config", capie2e.CNIPath)
+	cniPath := config.MustGetVariable(capie2e.CNIPath)
+	Expect(cniPath).To(BeAnExistingFile(), "The %s variable should resolve to an existing file", capie2e.CNIPath)
+	createRepositoryInput.RegisterClusterResourceSetConfigMapTransformation(cniPath, capie2e.CNIResources)
 
-	clusterctlConfig := clusterctl.CreateRepository(context.TODO(), createRepositoryInput)
+	clusterctlConfig := clusterctl.CreateRepository(ctx, createRepositoryInput)
 	Expect(clusterctlConfig).To(BeAnExistingFile(), "The clusterctl config file does not exists in the local repository %s", repositoryFolder)
 
 	return clusterctlConfig
@@ -199,8 +244,9 @@ func setupBootstrapCluster(config *clusterctl.E2EConfig, scheme *runtime.Scheme,
 		kubeconfigPath  string
 	)
 	input := bootstrap.CreateKindBootstrapClusterAndLoadImagesInput{
-		Name:   config.ManagementClusterName,
-		Images: config.Images,
+		Name:      config.ManagementClusterName,
+		Images:    config.Images,
+		LogFolder: filepath.Join(artifactFolder, "kind"),
 	}
 
 	customImage := config.GetVariableOrEmpty(CustomKindNodeImage)
@@ -209,7 +255,8 @@ func setupBootstrapCluster(config *clusterctl.E2EConfig, scheme *runtime.Scheme,
 	}
 
 	if !useExistingCluster {
-		clusterProvider = bootstrap.CreateKindBootstrapClusterAndLoadImages(context.TODO(), input)
+		By("Creating the bootstrap cluster")
+		clusterProvider = bootstrap.CreateKindBootstrapClusterAndLoadImages(ctx, input)
 		Expect(clusterProvider).ToNot(BeNil(), "Failed to create a bootstrap cluster")
 
 		kubeconfigPath = clusterProvider.GetKubeconfigPath()
@@ -223,11 +270,12 @@ func setupBootstrapCluster(config *clusterctl.E2EConfig, scheme *runtime.Scheme,
 }
 
 func initBootstrapCluster(bootstrapClusterProxy framework.ClusterProxy, config *clusterctl.E2EConfig, clusterctlConfig, artifactFolder string) {
-	clusterctl.InitManagementClusterAndWatchControllerLogs(context.TODO(), clusterctl.InitManagementClusterAndWatchControllerLogsInput{
+	clusterctl.InitManagementClusterAndWatchControllerLogs(watchesCtx, clusterctl.InitManagementClusterAndWatchControllerLogsInput{
 		ClusterProxy:            bootstrapClusterProxy,
 		ClusterctlConfigPath:    clusterctlConfig,
 		InfrastructureProviders: config.InfrastructureProviders(),
 		LogFolder:               filepath.Join(artifactFolder, "clusters", bootstrapClusterProxy.GetName()),
+		CheckForPodRestarts:     true,
 	}, config.GetIntervals(bootstrapClusterProxy.GetName(), "wait-controllers")...)
 }
 
@@ -247,17 +295,20 @@ var _ = Describe("Run Sanity tests", func() {
 })
 
 func checkDeployment(namespace string) {
-	list, err := bootstrapClusterProxy.GetClientSet().CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{})
-	Expect(err).To(BeNil())
-	Expect(len(list.Items)).To(BeEquivalentTo(1))
-	Expect(list.Items[0].Status.Phase).To(BeEquivalentTo("Running"))
+	Eventually(func(g Gomega) {
+		list, err := bootstrapClusterProxy.GetClientSet().CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(list.Items).To(HaveLen(1), "Expected exactly one pod in namespace %s", namespace)
+		g.Expect(list.Items[0].Status.Phase).To(Equal(corev1.PodRunning), "Pod %s in namespace %s is not running", list.Items[0].Name, namespace)
+	}, e2eConfig.GetIntervals(bootstrapClusterProxy.GetName(), "wait-controllers")...).Should(Succeed())
 }
 
 func tearDown(bootstrapClusterProvider bootstrap.ClusterProvider, bootstrapClusterProxy framework.ClusterProxy) {
+	cancelWatches()
 	if bootstrapClusterProxy != nil {
-		bootstrapClusterProxy.Dispose(context.TODO())
+		bootstrapClusterProxy.Dispose(ctx)
 	}
 	if bootstrapClusterProvider != nil {
-		bootstrapClusterProvider.Dispose(context.TODO())
+		bootstrapClusterProvider.Dispose(ctx)
 	}
 }

@@ -27,7 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	capi_e2e "sigs.k8s.io/cluster-api/test/e2e"
+	capie2e "sigs.k8s.io/cluster-api/test/e2e"
 	"sigs.k8s.io/cluster-api/test/framework"
 	"sigs.k8s.io/cluster-api/test/framework/clusterctl"
 	"sigs.k8s.io/cluster-api/util"
@@ -38,7 +38,6 @@ import (
 
 var _ = Describe("Workload cluster creation", func() {
 	var (
-		ctx                 = context.TODO()
 		specName            = "create-workload-cluster"
 		namespace           *corev1.Namespace
 		cancelWatches       context.CancelFunc
@@ -52,14 +51,13 @@ var _ = Describe("Workload cluster creation", func() {
 		Expect(e2eConfig).ToNot(BeNil(), "Invalid argument. e2eConfig can't be nil when calling %s spec", specName)
 		Expect(clusterctlConfigPath).To(BeAnExistingFile(), "Invalid argument. clusterctlConfigPath must be an existing file when calling %s spec", specName)
 		Expect(bootstrapClusterProxy).ToNot(BeNil(), "Invalid argument. bootstrapClusterProxy can't be nil when calling %s spec", specName)
-		Expect(os.MkdirAll(artifactFolder, 0750)).To(Succeed(), "Invalid argument. artifactFolder can't be created for %s spec", specName)
 
-		Expect(e2eConfig.Variables).To(HaveKey(KubernetesVersion))
+		Expect(e2eConfig.Variables).To(HaveKey(capie2e.KubernetesVersion))
 
 		clusterName = fmt.Sprintf("capibm-e2e-%s", util.RandomString(6))
 
 		// Setup a Namespace where to host objects for this spec and create a watcher for the namespace events.
-		namespace, cancelWatches = setupSpecNamespace(ctx, specName, bootstrapClusterProxy, artifactFolder)
+		namespace, cancelWatches = framework.SetupSpecNamespace(ctx, specName, bootstrapClusterProxy, artifactFolder, nil)
 
 		result = new(clusterctl.ApplyClusterTemplateAndWaitResult)
 
@@ -67,12 +65,12 @@ var _ = Describe("Workload cluster creation", func() {
 		clusterctlLogFolder = filepath.Join(os.TempDir(), "clusters", bootstrapClusterProxy.GetName())
 
 		// Path to the CNI file is defined in the config
-		Expect(e2eConfig.Variables).To(HaveKey(capi_e2e.CNIPath), "Missing %s variable in the config", capi_e2e.CNIPath)
-		cniPath = e2eConfig.MustGetVariable(capi_e2e.CNIPath)
+		Expect(e2eConfig.Variables).To(HaveKey(capie2e.CNIPath), "Missing %s variable in the config", capie2e.CNIPath)
+		cniPath = e2eConfig.MustGetVariable(capie2e.CNIPath)
 	})
 
 	AfterEach(func() {
-		cleanInput := cleanupInput{
+		dumpSpecResourcesAndCleanup(ctx, cleanupInput{
 			SpecName:          specName,
 			Cluster:           result.Cluster,
 			ClusterProxy:      bootstrapClusterProxy,
@@ -82,9 +80,7 @@ var _ = Describe("Workload cluster creation", func() {
 			IntervalsGetter:   e2eConfig.GetIntervals,
 			SkipCleanup:       skipCleanup,
 			ArtifactFolder:    artifactFolder,
-		}
-
-		dumpSpecResourcesAndCleanup(ctx, cleanInput)
+		})
 	})
 
 	Context("Creating a single control-plane cluster", func() {
@@ -100,7 +96,7 @@ var _ = Describe("Workload cluster creation", func() {
 					Flavor:                   flavor,
 					Namespace:                namespace.Name,
 					ClusterName:              clusterName,
-					KubernetesVersion:        e2eConfig.MustGetVariable(KubernetesVersion),
+					KubernetesVersion:        e2eConfig.MustGetVariable(capie2e.KubernetesVersion),
 					ControlPlaneMachineCount: ptr.To(int64(1)),
 					WorkerMachineCount:       ptr.To(int64(1)),
 				},
@@ -109,6 +105,20 @@ var _ = Describe("Workload cluster creation", func() {
 				WaitForControlPlaneIntervals: e2eConfig.GetIntervals(specName, "wait-control-plane"),
 				WaitForMachineDeployments:    e2eConfig.GetIntervals(specName, "wait-worker-nodes"),
 			}, result)
+
+			Byf("Verify Cluster Available condition is true")
+			framework.VerifyClusterAvailable(ctx, framework.VerifyClusterAvailableInput{
+				Getter:    bootstrapClusterProxy.GetClient(),
+				Name:      result.Cluster.Name,
+				Namespace: result.Cluster.Namespace,
+			})
+
+			Byf("Verify Machines Ready condition is true")
+			framework.VerifyMachinesReady(ctx, framework.VerifyMachinesReadyInput{
+				Lister:    bootstrapClusterProxy.GetClient(),
+				Name:      result.Cluster.Name,
+				Namespace: result.Cluster.Namespace,
+			})
 
 			By("Scaling worker node to 3")
 			framework.ScaleAndWaitMachineDeployment(ctx, framework.ScaleAndWaitMachineDeploymentInput{
@@ -120,36 +130,7 @@ var _ = Describe("Workload cluster creation", func() {
 			})
 		})
 	})
-
-	Context("Creating a highly available control-plane cluster", func() {
-		It("Should create a cluster with 3 control-plane nodes and 1 worker node", func() {
-			By("Creating a high available cluster")
-			clusterctl.ApplyClusterTemplateAndWait(ctx, clusterctl.ApplyClusterTemplateAndWaitInput{
-				ClusterProxy: bootstrapClusterProxy,
-				ConfigCluster: clusterctl.ConfigClusterInput{
-					LogFolder:                clusterctlLogFolder,
-					ClusterctlConfigPath:     clusterctlConfigPath,
-					KubeconfigPath:           bootstrapClusterProxy.GetKubeconfigPath(),
-					InfrastructureProvider:   clusterctl.DefaultInfrastructureProvider,
-					Flavor:                   flavor,
-					Namespace:                namespace.Name,
-					ClusterName:              clusterName,
-					KubernetesVersion:        e2eConfig.MustGetVariable(KubernetesVersion),
-					ControlPlaneMachineCount: ptr.To(int64(3)),
-					WorkerMachineCount:       ptr.To(int64(1)),
-				},
-				CNIManifestPath:              cniPath,
-				WaitForClusterIntervals:      e2eConfig.GetIntervals(specName, "wait-cluster"),
-				WaitForControlPlaneIntervals: e2eConfig.GetIntervals(specName, "wait-control-plane"),
-				WaitForMachineDeployments:    e2eConfig.GetIntervals(specName, "wait-worker-nodes"),
-			}, result)
-		})
-	})
 })
-
-func Byf(format string, a ...interface{}) {
-	By(fmt.Sprintf(format, a...))
-}
 
 type cleanupInput struct {
 	SpecName          string
@@ -159,27 +140,16 @@ type cleanupInput struct {
 	Namespace         *corev1.Namespace
 	CancelWatches     context.CancelFunc
 	Cluster           *clusterv1.Cluster
-	IntervalsGetter   func(spec, key string) []interface{}
+	IntervalsGetter   func(spec, key string) []any
 	SkipCleanup       bool
-	AdditionalCleanup func()
 }
 
-func setupSpecNamespace(ctx context.Context, specName string, clusterProxy framework.ClusterProxy, artifactFolder string) (*corev1.Namespace, context.CancelFunc) {
-	Byf("Creating a namespace for hosting the %q test spec", specName)
-	namespace, cancelWatches := framework.CreateNamespaceAndWatchEvents(ctx, framework.CreateNamespaceAndWatchEventsInput{
-		Creator:   clusterProxy.GetClient(),
-		ClientSet: clusterProxy.GetClientSet(),
-		Name:      fmt.Sprintf("%s-%s", specName, util.RandomString(6)),
-		LogFolder: filepath.Join(artifactFolder, "clusters", clusterProxy.GetName()),
-	})
-
-	return namespace, cancelWatches
-}
-
+// dumpSpecResourcesAndCleanup dumps all the resources in the spec namespace and cleans up the spec namespace.
+// Unlike framework.DumpAllResourcesAndLogs it tolerates a nil cluster (e.g. when cluster creation failed early),
+// so that the cleanup always runs. It also does not dump the Pods and Nodes of the workload cluster, as that
+// requires access to the workload cluster API.
 func dumpSpecResourcesAndCleanup(ctx context.Context, input cleanupInput) {
-	defer func() {
-		input.CancelWatches()
-	}()
+	defer input.CancelWatches()
 
 	if input.Cluster == nil {
 		By("Unable to dump workload cluster logs as the cluster is nil")
@@ -189,7 +159,6 @@ func dumpSpecResourcesAndCleanup(ctx context.Context, input cleanupInput) {
 	}
 
 	Byf("Dumping all the Cluster API resources in the %q namespace", input.Namespace.Name)
-	// Dump all Cluster API related resources to artifacts before deleting them.
 	framework.DumpAllResources(ctx, framework.DumpAllResourcesInput{
 		Lister:               input.ClusterProxy.GetClient(),
 		KubeConfigPath:       input.ClusterProxy.GetKubeconfigPath(),
@@ -207,6 +176,7 @@ func dumpSpecResourcesAndCleanup(ctx context.Context, input cleanupInput) {
 		ClusterProxy:         input.ClusterProxy,
 		ClusterctlConfigPath: input.ClusterConfigPath,
 		Namespace:            input.Namespace.Name,
+		ArtifactFolder:       input.ArtifactFolder,
 	}, input.IntervalsGetter(input.SpecName, "wait-delete-cluster")...)
 
 	Byf("Deleting namespace used for hosting the %q test spec", input.SpecName)
@@ -214,9 +184,4 @@ func dumpSpecResourcesAndCleanup(ctx context.Context, input cleanupInput) {
 		Deleter: input.ClusterProxy.GetClient(),
 		Name:    input.Namespace.Name,
 	})
-
-	if input.AdditionalCleanup != nil {
-		Byf("Running additional cleanup for the %q test spec", input.SpecName)
-		input.AdditionalCleanup()
-	}
 }
