@@ -54,6 +54,7 @@ import (
 	powervscontroller "sigs.k8s.io/cluster-api-provider-ibmcloud/internal/controllers/powervs"
 	vpccontroller "sigs.k8s.io/cluster-api-provider-ibmcloud/internal/controllers/vpc"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/endpoints"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 	powervs "sigs.k8s.io/cluster-api-provider-ibmcloud/webhooks/powervs/admission"
 	vpc "sigs.k8s.io/cluster-api-provider-ibmcloud/webhooks/vpc/admission"
 
@@ -77,6 +78,8 @@ var (
 	watchFilterValue       string
 	disableHTTP2           bool
 	skipCRDMigrationPhases []string
+	otlpEndpoint           string
+	traceSamplingRatio     float64
 )
 
 func init() {
@@ -156,6 +159,16 @@ func initFlags(fs *pflag.FlagSet) {
 		"skip-crd-migration-phases",
 		[]string{},
 		"List of CRD migration phases to skip. Valid values are: StorageVersionMigration, CleanupManagedFields.")
+
+	fs.StringVar(&otlpEndpoint,
+		"otlp-endpoint",
+		"",
+		"OTLP gRPC endpoint for distributed tracing (e.g. localhost:4317). Tracing is disabled when empty.")
+
+	fs.Float64Var(&traceSamplingRatio,
+		"trace-sampling-ratio",
+		1.0,
+		"Fraction of traces to sample (0.0–1.0). Only used when --otlp-endpoint is set.")
 
 	flags.AddManagerOptions(fs, &managerOptions)
 }
@@ -263,6 +276,12 @@ func main() {
 	// Setup the context that's going to be used in controllers and for the manager.
 	ctx := ctrl.SetupSignalHandler()
 
+	tp, err := telemetry.InitTracer(ctx, traceSamplingRatio, otlpEndpoint)
+	if err != nil {
+		setupLog.Error(err, "unable to initialize telemetry tracer")
+		os.Exit(1)
+	}
+
 	setupWebhooks(mgr)
 	setupChecks(mgr)
 	setupReconcilers(ctx, mgr, serviceEndpoint, watchFilterValue, skipCRDMigrationPhases)
@@ -270,8 +289,16 @@ func main() {
 	// +kubebuilder:scaffold:builder
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctx); err != nil {
+		if tp != nil {
+			_ = tp.Shutdown(context.Background())
+		}
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
+	}
+	if tp != nil {
+		if err := tp.Shutdown(context.Background()); err != nil {
+			setupLog.Error(err, "error shutting down telemetry tracer provider")
+		}
 	}
 }
 

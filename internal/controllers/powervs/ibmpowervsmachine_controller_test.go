@@ -23,6 +23,11 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 
 	"github.com/IBM-Cloud/power-go-client/power/client/p_cloud_p_vm_instances"
@@ -814,6 +819,45 @@ func expectConditions(g *WithT, m *infrav1.IBMPowerVSMachine, expected []conditi
 		g.Expect(actual.Severity).To(Equal(c.severity))
 		g.Expect(actual.Reason).To(Equal(c.reason))
 	}
+}
+
+func setupTestSpanRecorder(t *testing.T) *tracetest.SpanRecorder {
+	t.Helper()
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(noop.NewTracerProvider())
+	})
+	return rec
+}
+
+func TestIBMPowerVSMachineReconciler_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	rec := setupTestSpanRecorder(t)
+
+	pvsMachine := &infrav1.IBMPowerVSMachine{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-pvm",
+			Namespace:  "default",
+			Finalizers: []string{infrav1.IBMPowerVSMachineFinalizer},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(pvsMachine).Build()
+	reconciler := IBMPowerVSMachineReconciler{Client: fakeClient}
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: client.ObjectKey{Namespace: "default", Name: "test-pvm"},
+	})
+	g.Expect(err).ToNot(HaveOccurred())
+
+	spans := rec.Ended()
+	g.Expect(len(spans)).To(BeNumerically(">=", 1))
+	rootSpan := spans[len(spans)-1]
+	g.Expect(rootSpan.Name()).To(Equal("powervs.IBMPowerVSMachine.Reconcile"))
+	g.Expect(rootSpan.Attributes()).To(ContainElement(attribute.String("namespace", "default")))
+	g.Expect(rootSpan.Attributes()).To(ContainElement(attribute.String("name", "test-pvm")))
 }
 
 func expectV1Beta3Conditions(g *WithT, m *infrav1.IBMPowerVSMachine, expected []conditionAssertion) {
