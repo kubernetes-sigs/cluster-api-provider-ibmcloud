@@ -85,7 +85,7 @@ func TestIBMPowerVSMachineTemplate_create(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							Network: infrav1.ResourceIdentifier{
 								Name: "capi-net",
@@ -103,7 +103,7 @@ func TestIBMPowerVSMachineTemplate_create(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							Network: infrav1.ResourceIdentifier{
 								Name: "capi-net",
@@ -124,7 +124,7 @@ func TestIBMPowerVSMachineTemplate_create(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							Network: infrav1.ResourceIdentifier{
 								Name: "capi-net",
@@ -149,7 +149,7 @@ func TestIBMPowerVSMachineTemplate_create(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							Network: infrav1.ResourceIdentifier{
 								Name: "capi-net",
@@ -173,7 +173,7 @@ func TestIBMPowerVSMachineTemplate_create(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							Network: infrav1.ResourceIdentifier{
 								Name: "capi-net",
@@ -221,7 +221,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -241,7 +241,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "e980",
+							SystemType:    "e1050",
 							ProcessorType: "invalid",
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -265,7 +265,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -285,7 +285,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -310,7 +310,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -330,7 +330,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -357,7 +357,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -377,7 +377,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     int32(-8),
 							Processors:    intstr.FromString("0.25"),
@@ -401,7 +401,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -421,7 +421,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("two"),
@@ -445,7 +445,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     4,
 							Processors:    intstr.FromString("0.25"),
@@ -465,7 +465,7 @@ func TestIBMPowerVSMachineTemplate_update(t *testing.T) {
 					Template: infrav1.IBMPowerVSMachineTemplateResource{
 						Spec: infrav1.IBMPowerVSMachineSpec{
 							Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-							SystemType:    "s922",
+							SystemType:    "e1080",
 							ProcessorType: infrav1.PowerVSProcessorTypeShared,
 							MemoryGiB:     8,
 							Processors:    intstr.FromInt(2),
@@ -513,7 +513,7 @@ func TestIBMPowerVSMachineTemplate_ValidateDelete(t *testing.T) {
 			Template: infrav1.IBMPowerVSMachineTemplateResource{
 				Spec: infrav1.IBMPowerVSMachineSpec{
 					Workspace:     infrav1.ResourceIdentifier{ID: "capi-si-id"},
-					SystemType:    "s922",
+					SystemType:    "e1080",
 					ProcessorType: infrav1.PowerVSProcessorTypeShared,
 					MemoryGiB:     4,
 					Processors:    intstr.FromString("0.25"),

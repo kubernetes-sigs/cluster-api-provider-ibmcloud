@@ -721,8 +721,8 @@ func TestGetWorkspaceID(t *testing.T) {
 func TestConfigurationError(t *testing.T) {
 	t.Run("Error returns configured message", func(t *testing.T) {
 		g := NewWithT(t)
-		err := NewConfigurationError("systemType 's922' is not supported")
-		g.Expect(err.Error()).To(Equal("systemType 's922' is not supported"))
+		err := NewConfigurationError("systemType 'e1080' is not supported")
+		g.Expect(err.Error()).To(Equal("systemType 'e1080' is not supported"))
 	})
 
 	t.Run("NewConfigurationError wraps message as ConfigurationError", func(t *testing.T) {
@@ -1844,7 +1844,7 @@ func TestCreateMachineSystemTypeValidation(t *testing.T) {
 		mockpowervs.EXPECT().GetDatacenterDetails(gomock.Any(), zone).Return(nil, errors.New("datacenter api error"))
 
 		scope := setupPowerVSMachineScope(clusterName, machineName, ptr.To(pvsImage), ptr.To(pvsNetwork), true, mockpowervs)
-		scope.IBMPowerVSMachine.Spec.SystemType = "s922"
+		scope.IBMPowerVSMachine.Spec.SystemType = "e1080"
 		scope.SetZone(zone)
 
 		_, err := scope.CreateMachine(ctx)
@@ -1860,7 +1860,7 @@ func TestCreateMachineSystemTypeValidation(t *testing.T) {
 		zone := "unsupported-sys-type-zone"
 		sysCache.mu.Lock()
 		sysCache.zonesMap[zone] = zoneCacheEntry{
-			supportedTypes: []string{"e980", "s1022"},
+			supportedTypes: []string{"e1050", "s1022"},
 			lastFetch:      time.Now(),
 		}
 		sysCache.mu.Unlock()
@@ -1886,7 +1886,7 @@ func TestCreateMachineSystemTypeValidation(t *testing.T) {
 		zone := "valid-sys-type-zone"
 		sysCache.mu.Lock()
 		sysCache.zonesMap[zone] = zoneCacheEntry{
-			supportedTypes: []string{"e980", "s1022", "s922"},
+			supportedTypes: []string{"e1050", "s1022", "e1080"},
 			lastFetch:      time.Now(),
 		}
 		sysCache.mu.Unlock()
@@ -1895,7 +1895,7 @@ func TestCreateMachineSystemTypeValidation(t *testing.T) {
 		mockpowervs.EXPECT().CreateInstance(gomock.Any(), gomock.AssignableToTypeOf(pvmInstanceCreate)).Return(pvmInstanceList, nil)
 
 		scope := setupPowerVSMachineScope(clusterName, machineName, ptr.To(pvsImage), ptr.To(pvsNetwork), true, mockpowervs)
-		scope.IBMPowerVSMachine.Spec.SystemType = "s922"
+		scope.IBMPowerVSMachine.Spec.SystemType = "e1080"
 		scope.SetZone(zone)
 
 		_, err := scope.CreateMachine(ctx)
@@ -1994,21 +1994,21 @@ func TestValidateSystemType(t *testing.T) {
 		zone := "cache-hit-zone"
 		sysCache.mu.Lock()
 		sysCache.zonesMap[zone] = zoneCacheEntry{
-			supportedTypes: []string{"e980", "s922"},
+			supportedTypes: []string{"e1050", "e1080"},
 			lastFetch:      time.Now(),
 		}
 		sysCache.mu.Unlock()
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 		}
 		ok, types, err := scope.validateSystemType(context.Background())
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(ok).To(BeTrue())
-		g.Expect(types).To(ContainElement("s922"))
+		g.Expect(types).To(ContainElement("e1080"))
 	})
 
 	t.Run("error when datacenter API returns error", func(t *testing.T) {
@@ -2025,7 +2025,7 @@ func TestValidateSystemType(t *testing.T) {
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 			IBMPowerVSClient: mockpowervs,
@@ -2049,7 +2049,7 @@ func TestValidateSystemType(t *testing.T) {
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 			IBMPowerVSClient: mockpowervs,
@@ -2072,14 +2072,14 @@ func TestValidateSystemType(t *testing.T) {
 		mockpowervs.EXPECT().GetDatacenterDetails(gomock.Any(), zone).Return(&models.Datacenter{
 			CapabilitiesDetails: &models.CapabilitiesDetails{
 				SupportedSystems: &models.SupportedSystems{
-					General: []string{"e980", "s1022"},
+					General: []string{"e1050", "s1022"},
 				},
 			},
 		}, nil)
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 			IBMPowerVSClient: mockpowervs,
@@ -2087,7 +2087,7 @@ func TestValidateSystemType(t *testing.T) {
 		ok, types, err := scope.validateSystemType(context.Background())
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(ok).To(BeFalse())
-		g.Expect(types).To(ContainElements("e980", "s1022"))
+		g.Expect(types).To(ContainElements("e1050", "s1022"))
 	})
 
 	t.Run("returns true when systemType is in supported list", func(t *testing.T) {
@@ -2103,14 +2103,14 @@ func TestValidateSystemType(t *testing.T) {
 		mockpowervs.EXPECT().GetDatacenterDetails(gomock.Any(), zone).Return(&models.Datacenter{
 			CapabilitiesDetails: &models.CapabilitiesDetails{
 				SupportedSystems: &models.SupportedSystems{
-					General: []string{"e980", "s1022", "s922"},
+					General: []string{"e1050", "s1022", "e1080"},
 				},
 			},
 		}, nil)
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 			IBMPowerVSClient: mockpowervs,
@@ -2118,7 +2118,7 @@ func TestValidateSystemType(t *testing.T) {
 		ok, types, err := scope.validateSystemType(context.Background())
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(ok).To(BeTrue())
-		g.Expect(types).To(ContainElements("s922"))
+		g.Expect(types).To(ContainElements("e1080"))
 	})
 
 	t.Run("error when supported systems list is empty", func(t *testing.T) {
@@ -2141,7 +2141,7 @@ func TestValidateSystemType(t *testing.T) {
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 			IBMPowerVSClient: mockpowervs,
@@ -3301,7 +3301,7 @@ func TestValidateSystemTypeCacheDoubleCheck(t *testing.T) {
 		// Simulate an expired entry so the read-lock check misses ...
 		sysCache.mu.Lock()
 		sysCache.zonesMap[zone] = zoneCacheEntry{
-			supportedTypes: []string{"e980", "s922"},
+			supportedTypes: []string{"e1050", "e1080"},
 			lastFetch:      time.Now().Add(-2 * sysCache.ttl), // expired
 		}
 		sysCache.mu.Unlock()
@@ -3311,21 +3311,21 @@ func TestValidateSystemTypeCacheDoubleCheck(t *testing.T) {
 		// will acquire the write lock immediately after and see it fresh.
 		sysCache.mu.Lock()
 		sysCache.zonesMap[zone] = zoneCacheEntry{
-			supportedTypes: []string{"e980", "s922"},
+			supportedTypes: []string{"e1050", "e1080"},
 			lastFetch:      time.Now(), // fresh
 		}
 		sysCache.mu.Unlock()
 
 		scope := MachineScope{
 			IBMPowerVSMachine: &infrav1.IBMPowerVSMachine{
-				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "s922"},
+				Spec:   infrav1.IBMPowerVSMachineSpec{SystemType: "e1080"},
 				Status: infrav1.IBMPowerVSMachineStatus{Zone: zone},
 			},
 		}
 		ok, types, err := scope.validateSystemType(context.Background())
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(ok).To(BeTrue())
-		g.Expect(types).To(ContainElement("s922"))
+		g.Expect(types).To(ContainElement("e1080"))
 	})
 }
 

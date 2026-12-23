@@ -516,7 +516,7 @@ func TestIBMPowerVSMachineReconciler_reconcileNormal(t *testing.T) {
 				m.EXPECT().GetDatacenterDetails(gomock.Any(), "us-south").Return(&models.Datacenter{
 					CapabilitiesDetails: &models.CapabilitiesDetails{
 						SupportedSystems: &models.SupportedSystems{
-							General: []string{"e980", "s1022", "s922"},
+							General: []string{"e1050", "s1022", "e1080"},
 						},
 					},
 				}, nil)
