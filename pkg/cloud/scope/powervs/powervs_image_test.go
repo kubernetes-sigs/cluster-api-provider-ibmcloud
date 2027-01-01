@@ -24,6 +24,7 @@ import (
 	"github.com/IBM-Cloud/power-go-client/power/models"
 	"github.com/IBM/go-sdk-core/v5/core"
 	"github.com/IBM/platform-services-go-sdk/resourcecontrollerv2"
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/mock/gomock"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -879,4 +880,26 @@ func TestSetJobID(t *testing.T) {
 			g.Expect(scope.GetJobID()).To(Equal(tc.expectedID))
 		})
 	}
+}
+
+func TestImageScope_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	rec := setupTestSpanRecorder(t)
+	mockPVS := mock.NewMockPowerVS(mockCtrl)
+	mockPVS.EXPECT().DeleteImage(gomock.Any(), "img-abc123").Return(nil)
+
+	scope := newImageScope(pvsImage, mockPVS)
+	scope.IBMPowerVSImage.Status.ImageID = "img-abc123"
+
+	g.Expect(scope.DeleteImage(context.Background())).To(Succeed())
+
+	// The IBM Cloud call ends first, so its span is recorded before the parent.
+	spans := rec.Ended()
+	g.Expect(spans).To(HaveLen(2))
+	g.Expect(spans[0].Name()).To(Equal("ibmcloud.powervs.DeleteImage"))
+	g.Expect(spans[1].Name()).To(Equal("powervs.ImageScope.DeleteImage"))
+	g.Expect(spans[1].Attributes()).To(ContainElement(attribute.String("image.id", "img-abc123")))
 }

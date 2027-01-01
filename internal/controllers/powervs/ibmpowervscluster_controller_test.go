@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/mock/gomock"
 
 	"github.com/IBM-Cloud/power-go-client/power/models"
@@ -2709,4 +2710,23 @@ func cleanupCluster(g *WithT, powervsCluster *infrav1.IBMPowerVSCluster, namespa
 			g.Expect(testEnv.Cleanup(ctx, do...)).To(Succeed())
 		}(powervsCluster, namespace)
 	}
+}
+
+func TestIBMPowerVSClusterReconciler_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	rec := setupTestSpanRecorder(t)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).Build()
+	reconciler := IBMPowerVSClusterReconciler{Client: fakeClient}
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: client.ObjectKey{Namespace: "default", Name: "test-cluster"},
+	})
+	g.Expect(err).ToNot(HaveOccurred())
+
+	spans := rec.Ended()
+	g.Expect(spans).To(HaveLen(1))
+	g.Expect(spans[0].Name()).To(Equal("powervs.IBMPowerVSCluster.Reconcile"))
+	g.Expect(spans[0].Attributes()).To(ContainElement(attribute.String("namespace", "default")))
+	g.Expect(spans[0].Attributes()).To(ContainElement(attribute.String("name", "test-cluster")))
 }

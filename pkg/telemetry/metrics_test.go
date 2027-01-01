@@ -77,6 +77,44 @@ func TestSetAndDeleteMachineState(t *testing.T) {
 	g.Expect(machineState.DeleteLabelValues(ns, name, "ACTIVE")).To(BeFalse())
 }
 
+func TestSetAndDeleteImageState(t *testing.T) {
+	g := NewWithT(t)
+	const ns, name = "test-ns", "test-state-image"
+
+	SetImageState(ns, name, "queued")
+	g.Expect(testutil.ToFloat64(imageState.WithLabelValues(ns, name, "queued"))).To(Equal(1.0))
+
+	// Moving to a new state must drop the previous series so only one is ever set.
+	SetImageState(ns, name, "ACTIVE")
+	g.Expect(testutil.ToFloat64(imageState.WithLabelValues(ns, name, "ACTIVE"))).To(Equal(1.0))
+	g.Expect(imageState.DeleteLabelValues(ns, name, "queued")).To(BeFalse())
+
+	DeleteImageState(ns, name)
+	g.Expect(imageState.DeleteLabelValues(ns, name, "ACTIVE")).To(BeFalse())
+}
+
+func TestRecordImageImport(t *testing.T) {
+	g := NewWithT(t)
+
+	before := testutil.ToFloat64(imageImportTotal.WithLabelValues("completed"))
+	RecordImageImport("completed")
+	g.Expect(testutil.ToFloat64(imageImportTotal.WithLabelValues("completed"))).To(Equal(before + 1))
+}
+
+func TestSetAndDeleteClusterReady(t *testing.T) {
+	g := NewWithT(t)
+	const ns, name = "test-ns", "test-ready-cluster"
+
+	SetClusterReady(ns, name, false)
+	g.Expect(testutil.ToFloat64(clusterReady.WithLabelValues(ns, name))).To(Equal(0.0))
+
+	SetClusterReady(ns, name, true)
+	g.Expect(testutil.ToFloat64(clusterReady.WithLabelValues(ns, name))).To(Equal(1.0))
+
+	DeleteClusterReady(ns, name)
+	g.Expect(clusterReady.DeleteLabelValues(ns, name)).To(BeFalse())
+}
+
 func TestObserveAPICall(t *testing.T) {
 	g := NewWithT(t)
 	const service, operation = "test-service", "TestOperation"

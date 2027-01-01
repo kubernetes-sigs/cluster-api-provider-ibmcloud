@@ -58,6 +58,7 @@ import (
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/transitgateway"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/vpc"
 	ibmcloudutil "sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/util"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 // vpcSubnetIPVersion4 defines the IP v4 string used for VPC Subnet generation.
@@ -145,7 +146,13 @@ type ClusterScope struct {
 }
 
 // NewPowerVSClusterScope creates a new ClusterScope from the supplied parameters.
-func NewPowerVSClusterScope(ctx context.Context, params ClusterScopeParams) (*ClusterScope, error) {
+func NewPowerVSClusterScope(ctx context.Context, params ClusterScopeParams) (_ *ClusterScope, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.NewPowerVSClusterScope")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	// 1. Validate inputs
 	if err := params.validate(); err != nil {
 		return nil, err
@@ -316,7 +323,7 @@ func (s *ClusterScope) GetLoadBalancerID(name string) string {
 }
 
 // GetPublicLoadBalancerHostName will return the hostname of the public load balancer.
-func (s *ClusterScope) GetPublicLoadBalancerHostName() (*string, error) {
+func (s *ClusterScope) GetPublicLoadBalancerHostName(ctx context.Context) (*string, error) {
 	cluster := s.IBMPowerVSCluster
 
 	// If no load balancers have been tracked in status yet, there's nothing to return.
@@ -352,7 +359,7 @@ func (s *ClusterScope) GetPublicLoadBalancerHostName() (*string, error) {
 	// Evaluate each explicitly configured load balancer to locate the one acting as
 	// the external API endpoint.
 	for i, lb := range cluster.Spec.LoadBalancers {
-		targetName, err := s.resolveLBTargetName(lb, i, hasPublicLB)
+		targetName, err := s.resolveLBTargetName(ctx, lb, i, hasPublicLB)
 		if err != nil {
 			return nil, err
 		}
@@ -375,12 +382,12 @@ func (s *ClusterScope) GetPublicLoadBalancerHostName() (*string, error) {
 // For provisioned private load balancers, route-mode entries are included only when
 // no provisioned public load balancer is declared in the spec; plain private load
 // balancers (route mode not enabled) are always skipped.
-func (s *ClusterScope) resolveLBTargetName(lb infrav1.LoadBalancerSource, idx int, hasPublicLB bool) (string, error) {
+func (s *ClusterScope) resolveLBTargetName(ctx context.Context, lb infrav1.LoadBalancerSource, idx int, hasPublicLB bool) (string, error) {
 	switch lb.Type {
 	case infrav1.SourceTypeProvision:
 		return s.resolveLBProvisionName(lb.Provision, idx, hasPublicLB), nil
 	case infrav1.SourceTypeReference:
-		return s.resolveLBReferenceName(lb.Reference)
+		return s.resolveLBReferenceName(ctx, lb.Reference)
 	}
 	return "", nil
 }
@@ -402,16 +409,18 @@ func (s *ClusterScope) resolveLBProvisionName(provision infrav1.LoadBalancerProv
 
 // resolveLBReferenceName resolves the name for a referenced load balancer spec entry.
 // When only an ID is provided, it fetches the name from the VPC API.
-func (s *ClusterScope) resolveLBReferenceName(ref infrav1.ResourceIdentifier) (string, error) {
+func (s *ClusterScope) resolveLBReferenceName(ctx context.Context, ref infrav1.ResourceIdentifier) (string, error) {
 	if ref.Name != "" {
 		return ref.Name, nil
 	}
 	if ref.ID == "" {
 		return "", nil
 	}
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancer")
 	lbDetails, _, err := s.IBMVPCClient.GetLoadBalancer(&vpcv1.GetLoadBalancerOptions{
 		ID: ptr.To(ref.ID),
 	})
+	endAPICall(err)
 	if err != nil {
 		return "", fmt.Errorf("failed to fetch referenced load balancer (%s) details: %w", ref.ID, err)
 	}
@@ -422,7 +431,13 @@ func (s *ClusterScope) resolveLBReferenceName(ref infrav1.ResourceIdentifier) (s
 }
 
 // ValidateZoneSupportsPER checks whether PowerVS zone supports PER capabilities.
-func (s *ClusterScope) ValidateZoneSupportsPER(ctx context.Context) error {
+func (s *ClusterScope) ValidateZoneSupportsPER(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ValidateZoneSupportsPER")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	zone := s.IBMPowerVSCluster.Spec.Zone
 
 	if zone == "" {
@@ -430,7 +445,9 @@ func (s *ClusterScope) ValidateZoneSupportsPER(ctx context.Context) error {
 	}
 
 	// Fetch the datacenter details for the specified zone.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetDatacenterDetails")
 	datacenterDetails, err := s.IBMPowerVSClient.GetDatacenterDetails(ctx, zone)
+	endAPICall(err)
 	if err != nil {
 		return fmt.Errorf("failed to get datacenter details: %w", err)
 	}
@@ -449,7 +466,13 @@ func (s *ClusterScope) ValidateZoneSupportsPER(ctx context.Context) error {
 }
 
 // ReconcileResourceGroup reconciles resource group to fetch resource group id.
-func (s *ClusterScope) ReconcileResourceGroup(ctx context.Context) error {
+func (s *ClusterScope) ReconcileResourceGroup(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileResourceGroup")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// 1. Find the ID: Check Status first (already resolved), then fallback to Spec (user provided).
@@ -462,9 +485,11 @@ func (s *ClusterScope) ReconcileResourceGroup(ctx context.Context) error {
 	if resourceGroupID != "" {
 		log.V(3).Info("Resource group ID is set in status, fetching details", "resourceGroupID", resourceGroupID)
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceManager, "GetResourceGroup")
 		resourceGroup, _, err := s.ResourceManagerClient.GetResourceGroup(&resourcemanagerv2.GetResourceGroupOptions{
 			ID: &resourceGroupID,
 		})
+		endAPICall(err)
 		if err != nil {
 			return fmt.Errorf("failed to fetch resource group (id: %s) details: %w", resourceGroupID, err)
 		}
@@ -482,7 +507,7 @@ func (s *ClusterScope) ReconcileResourceGroup(ctx context.Context) error {
 	}
 
 	// 3. No ID exists anywhere: The user must have provided only a Name in the Spec.
-	fetchedID, err := s.resolveResourceGroupIDByName()
+	fetchedID, err := s.resolveResourceGroupIDByName(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to resolve resource group ID by name: %w", err)
 	}
@@ -497,7 +522,7 @@ func (s *ClusterScope) ReconcileResourceGroup(ctx context.Context) error {
 }
 
 // resolveResourceGroupIDByName retrieves the ID of the resource group from IBM Cloud using its name.
-func (s *ClusterScope) resolveResourceGroupIDByName() (string, error) {
+func (s *ClusterScope) resolveResourceGroupIDByName(ctx context.Context) (string, error) {
 	resourceGroupName := s.IBMPowerVSCluster.Spec.ResourceGroup.Reference.Name
 	if resourceGroupName == "" {
 		return "", fmt.Errorf("resource group name is not set in the spec")
@@ -518,7 +543,9 @@ func (s *ClusterScope) resolveResourceGroupIDByName() (string, error) {
 		AccountID: &account,
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceManager, "ListResourceGroups")
 	resourceGroupListResult, _, err := s.ResourceManagerClient.ListResourceGroups(&rmv2ListResourceGroupOpt)
+	endAPICall(err)
 	if err != nil {
 		return "", fmt.Errorf("failed to list resource groups: %w", err)
 	}
@@ -534,7 +561,13 @@ func (s *ClusterScope) resolveResourceGroupIDByName() (string, error) {
 }
 
 // ReconcileWorkspace reconciles PowerVS workspace.
-func (s *ClusterScope) ReconcileWorkspace(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileWorkspace(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileWorkspace")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -543,9 +576,11 @@ func (s *ClusterScope) ReconcileWorkspace(ctx context.Context) (bool, error) {
 	if workspaceID != "" {
 		log.V(3).Info("PowerVS workspace ID is set, fetching details", "workspaceID", workspaceID)
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 		workspace, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 			ID: &workspaceID,
 		})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to fetch workspace (id: %s) details: %w", workspaceID, err)
 		}
@@ -591,7 +626,9 @@ func (s *ClusterScope) reconcileWorkspaceReference(ctx context.Context) (bool, e
 		ResourcePlanID: resourcecontroller.PowerVSResourcePlanID,
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 	workspace, err := s.ResourceClient.GetResourceInstanceByFilter(resourceInstance)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to fetch workspace by ref %q: %w", ref, err)
 	}
@@ -630,7 +667,9 @@ func (s *ClusterScope) reconcileWorkspaceProvision(ctx context.Context) (bool, e
 		ResourcePlanID: resourcecontroller.PowerVSResourcePlanID,
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 	workspace, err := s.ResourceClient.GetResourceInstanceByFilter(resourceInstance)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to check for existing workspace: %w", err)
 	}
@@ -704,12 +743,14 @@ func (s *ClusterScope) createWorkspace(ctx context.Context, workspaceName string
 	// create worksapce.
 	log.V(3).Info("Creating new worksapce", "worksapceName", workspaceName, "zone", zone)
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "CreateResourceInstance")
 	workspace, _, err := s.ResourceClient.CreateResourceInstance(&resourcecontrollerv2.CreateResourceInstanceOptions{
 		Name:           &workspaceName,
 		Target:         &zone,
 		ResourceGroup:  &resourceGroupID,
 		ResourcePlanID: ptr.To(resourcecontroller.PowerVSResourcePlanID),
 	})
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create worksapce: %w", err)
 	}
@@ -717,7 +758,13 @@ func (s *ClusterScope) createWorkspace(ctx context.Context, workspaceName string
 }
 
 // ReconcileNetwork reconciles network.
-func (s *ClusterScope) ReconcileNetwork(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileNetwork(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileNetwork")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	cluster := s.IBMPowerVSCluster
@@ -726,7 +773,10 @@ func (s *ClusterScope) ReconcileNetwork(ctx context.Context) (bool, error) {
 	networkID := cluster.Status.Network.ID
 	if networkID != "" {
 		log.V(3).Info("PowerVS network ID is set in status, verifying existence", "networkID", networkID)
-		if _, err := s.IBMPowerVSClient.GetNetworkByID(ctx, networkID); err != nil {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByID")
+		_, err := s.IBMPowerVSClient.GetNetworkByID(ctx, networkID)
+		endAPICall(err)
+		if err != nil {
 			return false, fmt.Errorf("failed to fetch network by ID: %w", err)
 		}
 
@@ -783,7 +833,9 @@ func (s *ClusterScope) reconcileNetworkReference(ctx context.Context) (bool, err
 	var networkID, networkName string
 
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByID")
 		network, err := s.IBMPowerVSClient.GetNetworkByID(ctx, ref.ID)
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to fetch network by ID %q: %w", ref.ID, err)
 		}
@@ -793,7 +845,9 @@ func (s *ClusterScope) reconcileNetworkReference(ctx context.Context) (bool, err
 		networkID = *network.NetworkID
 		networkName = *network.Name
 	} else if ref.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByName")
 		network, err := s.IBMPowerVSClient.GetNetworkByName(ctx, ref.Name)
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to fetch network by name %q: %w", ref.Name, err)
 		}
@@ -844,7 +898,9 @@ func (s *ClusterScope) reconcileNetworkProvisionDHCPServer(ctx context.Context) 
 	}
 
 	// 2. Idempotency check: Did we already create this DHCP server, but crash before saving to Status?
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListDHCPServers")
 	dhcpServers, err := s.IBMPowerVSClient.ListDHCPServers(ctx)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to fetch existing DHCP servers for idempotency check: %w", err)
 	}
@@ -900,7 +956,9 @@ func (s *ClusterScope) reconcileNetworkProvisionDHCPSubnet(ctx context.Context) 
 	}
 
 	// 2. Idempotency check: look up by name before creating
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByName")
 	existing, err := s.IBMPowerVSClient.GetNetworkByName(ctx, networkName)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to check for existing DHCP subnet network %q: %w", networkName, err)
 	}
@@ -925,7 +983,9 @@ func (s *ClusterScope) reconcileNetworkProvisionDHCPSubnet(ctx context.Context) 
 	}
 
 	log.Info("Provisioning new DHCP subnet network", "name", networkName)
+	endAPICall = telemetry.StartAPICall(ctx, serviceNamePowerVS, "CreateNetwork")
 	network, err := s.IBMPowerVSClient.CreateNetwork(ctx, body)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to provision DHCP subnet network %q: %w", networkName, err)
 	}
@@ -948,7 +1008,9 @@ func (s *ClusterScope) reconcileNetworkProvisionDHCPSubnet(ctx context.Context) 
 func (s *ClusterScope) isDHCPServerActive(ctx context.Context) (bool, error) {
 	dhcpID := s.IBMPowerVSCluster.Status.Network.DHCPServer.ID
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetDHCPServer")
 	dhcpServer, err := s.IBMPowerVSClient.GetDHCPServer(ctx, dhcpID)
+	endAPICall(err)
 	if err != nil {
 		return false, err
 	}
@@ -1004,7 +1066,9 @@ func (s *ClusterScope) createDHCPServer(ctx context.Context, dhcpName string) (s
 	}
 	params.SnatEnabled = &snatEnabled
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "CreateDHCPServer")
 	dhcpServer, err := s.IBMPowerVSClient.CreateDHCPServer(ctx, &params)
+	endAPICall(err)
 	if err != nil {
 		return "", "", err
 	}
@@ -1021,7 +1085,13 @@ func (s *ClusterScope) createDHCPServer(ctx context.Context, dhcpName string) (s
 }
 
 // ReconcileTransitGateway reconcile transit gateway.
-func (s *ClusterScope) ReconcileTransitGateway(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileTransitGateway(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileTransitGateway")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// Skip TG reconciliation entirely if the topology is VirtualIP.
@@ -1036,9 +1106,11 @@ func (s *ClusterScope) ReconcileTransitGateway(ctx context.Context) (bool, error
 	tgID := s.IBMPowerVSCluster.Status.TransitGateway.ID
 	if tgID != "" {
 		log.V(3).Info("Transit Gateway ID is set in status, fetching details", "tgID", tgID)
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGateway")
 		tg, _, err = s.TransitGatewayClient.GetTransitGateway(&tgapiv1.GetTransitGatewayOptions{
 			ID: ptr.To(tgID),
 		})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to fetch transit gateway (id: %s) details: %w", tgID, err)
 		}
@@ -1097,9 +1169,11 @@ func (s *ClusterScope) ReconcileTransitGateway(ctx context.Context) (bool, error
 }
 
 // resolveTransitGatewayReference fetches an existing TG strictly by ID or Name.
-func (s *ClusterScope) resolveTransitGatewayReference(_ context.Context, ref infrav1.ResourceIdentifier) (*tgapiv1.TransitGateway, error) {
+func (s *ClusterScope) resolveTransitGatewayReference(ctx context.Context, ref infrav1.ResourceIdentifier) (*tgapiv1.TransitGateway, error) {
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGateway")
 		tg, _, err := s.TransitGatewayClient.GetTransitGateway(&tgapiv1.GetTransitGatewayOptions{ID: ptr.To(ref.ID)})
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get transit gateway by ID %q: %w", ref.ID, err)
 		}
@@ -1107,7 +1181,9 @@ func (s *ClusterScope) resolveTransitGatewayReference(_ context.Context, ref inf
 	}
 
 	if ref.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGatewayByName")
 		tg, err := s.TransitGatewayClient.GetTransitGatewayByName(ref.Name)
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get transit gateway by name %q: %w", ref.Name, err)
 		}
@@ -1132,7 +1208,10 @@ func (s *ClusterScope) provisionTransitGateway(ctx context.Context) (*tgapiv1.Tr
 	}
 
 	// Idempotency: Check if we already created it
-	if existingTG, _ := s.TransitGatewayClient.GetTransitGatewayByName(tgName); existingTG != nil && existingTG.ID != nil {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGatewayByName")
+	existingTG, lookupErr := s.TransitGatewayClient.GetTransitGatewayByName(tgName)
+	endAPICall(lookupErr)
+	if existingTG != nil && existingTG.ID != nil {
 		log.V(3).Info("Transit Gateway already exists", "name", tgName)
 		return existingTG, nil
 	}
@@ -1162,12 +1241,14 @@ func (s *ClusterScope) provisionTransitGateway(ctx context.Context) (*tgapiv1.Tr
 
 	// Create TG
 	log.Info("Creating Transit Gateway in IBM Cloud", "name", tgName)
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameTransitGateway, "CreateTransitGateway")
 	tg, _, err := s.TransitGatewayClient.CreateTransitGateway(&tgapiv1.CreateTransitGatewayOptions{
 		Location:      location,
 		Name:          ptr.To(tgName),
 		Global:        ptr.To(globalRouting),
 		ResourceGroup: &tgapiv1.ResourceGroupIdentity{ID: ptr.To(resourceGroupID)},
 	})
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create transit gateway: %w", err)
 	}
@@ -1213,19 +1294,21 @@ func (s *ClusterScope) checkTransitGatewayStatus(ctx context.Context, tg *tgapiv
 
 // checkAndUpdateTransitGatewayConnections reconciles connections based on explicit user intent.
 func (s *ClusterScope) checkAndUpdateTransitGatewayConnections(ctx context.Context, transitGateway *tgapiv1.TransitGateway) (bool, error) {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "ListTransitGatewayConnections")
 	tgConnections, _, err := s.TransitGatewayClient.ListTransitGatewayConnections(&tgapiv1.ListTransitGatewayConnectionsOptions{
 		TransitGatewayID: transitGateway.ID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to list transit gateway connections: %w", err)
 	}
 
-	vpcCRN, err := s.fetchVPCCRN()
+	vpcCRN, err := s.fetchVPCCRN(ctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to fetch VPC CRN: %w", err)
 	}
 
-	pvsServiceInstanceCRN, err := s.fetchPowerVSWorkspaceCRN()
+	pvsServiceInstanceCRN, err := s.fetchPowerVSWorkspaceCRN(ctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to fetch PowerVS service instance CRN: %w", err)
 	}
@@ -1340,12 +1423,14 @@ func (s *ClusterScope) reconcileConnectionProvision(ctx context.Context, tg *tga
 		}
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "CreateTransitGatewayConnection")
 	newConn, _, err := s.TransitGatewayClient.CreateTransitGatewayConnection(&tgapiv1.CreateTransitGatewayConnectionOptions{
 		TransitGatewayID: tg.ID,
 		NetworkType:      ptr.To(string(netType)),
 		NetworkID:        networkID,
 		Name:             ptr.To(connName),
 	})
+	endAPICall(err)
 	if err != nil {
 		return false, err
 	}
@@ -1382,7 +1467,13 @@ func findConnectionByNetwork(existingConns []tgapiv1.TransitGatewayConnectionCus
 }
 
 // ReconcileVPC evaluates the user's intent and reconciles the IBM Cloud VPC accordingly.
-func (s *ClusterScope) ReconcileVPC(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileVPC(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileVPC")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -1391,9 +1482,11 @@ func (s *ClusterScope) ReconcileVPC(ctx context.Context) (bool, error) {
 	if vpcID != "" {
 		log.V(3).Info("VPC ID is set, fetching details", "vpcID", vpcID)
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPC")
 		vpcDetails, _, err := s.IBMVPCClient.GetVPC(&vpcv1.GetVPCOptions{
 			ID: ptr.To(vpcID),
 		})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to fetch VPC (id: %s) details: %w", vpcID, err)
 		}
@@ -1425,8 +1518,6 @@ func (s *ClusterScope) ReconcileVPC(ctx context.Context) (bool, error) {
 }
 
 // reconcileVPCReference handles verifying an explicitly referenced VPC.
-//
-//nolint:revive,unparam // ctx parameter is used for logging context
 func (s *ClusterScope) reconcileVPCReference(ctx context.Context) (bool, error) {
 	ref := s.IBMPowerVSCluster.Spec.VPC.Reference
 
@@ -1434,9 +1525,13 @@ func (s *ClusterScope) reconcileVPCReference(ctx context.Context) (bool, error) 
 	var err error
 
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPC")
 		vpcDetails, _, err = s.IBMVPCClient.GetVPC(&vpcv1.GetVPCOptions{ID: ptr.To(ref.ID)})
+		endAPICall(err)
 	} else if ref.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCByName")
 		vpcDetails, err = s.IBMVPCClient.GetVPCByName(ref.Name)
+		endAPICall(err)
 	} else {
 		return false, fmt.Errorf("VPC reference must have either ID or Name set")
 	}
@@ -1468,7 +1563,9 @@ func (s *ClusterScope) reconcileVPCProvision(ctx context.Context) (bool, error) 
 
 	// Check if a VPC with the target name already exists (e.g. from a previous partial run)
 	log.Info("Checking whether VPC already exists by name", "name", vpcName)
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCByName")
 	vpcDetails, err := s.IBMVPCClient.GetVPCByName(vpcName)
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to check if VPC exists: %w", err)
 	}
@@ -1487,7 +1584,7 @@ func (s *ClusterScope) reconcileVPCProvision(ctx context.Context) (bool, error) 
 
 	// Create the VPC if it does not exist
 	log.Info("Creating a new VPC", "name", vpcName)
-	newVPC, err := s.createVPC(vpcName)
+	newVPC, err := s.createVPC(ctx, vpcName)
 	if err != nil {
 		return false, fmt.Errorf("failed to create VPC: %w", err)
 	}
@@ -1505,7 +1602,7 @@ func (s *ClusterScope) reconcileVPCProvision(ctx context.Context) (bool, error) 
 }
 
 // createVPC provisions a new VPC in IBM Cloud.
-func (s *ClusterScope) createVPC(name string) (*vpcv1.VPC, error) {
+func (s *ClusterScope) createVPC(ctx context.Context, name string) (*vpcv1.VPC, error) {
 	resourceGroupID := s.GetResourceGroupID()
 	if resourceGroupID == "" {
 		return nil, fmt.Errorf("failed to fetch resource group ID for resource group %v, ID is empty", s.ResourceGroupName())
@@ -1518,7 +1615,9 @@ func (s *ClusterScope) createVPC(name string) (*vpcv1.VPC, error) {
 		AddressPrefixManagement: ptr.To(addressPrefixManagement),
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateVPC")
 	vpcDetails, _, err := s.IBMVPCClient.CreateVPC(vpcOption)
+	endAPICall(err)
 	if err != nil {
 		return nil, err
 	}
@@ -1534,7 +1633,10 @@ func (s *ClusterScope) createVPC(name string) (*vpcv1.VPC, error) {
 			PortMin:   core.Int64Ptr(int64(s.APIServerPort())),
 			PortMax:   core.Int64Ptr(int64(s.APIServerPort())),
 		})
-		if _, _, err = s.IBMVPCClient.CreateSecurityGroupRule(options); err != nil {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateSecurityGroupRule")
+		_, _, err = s.IBMVPCClient.CreateSecurityGroupRule(options)
+		endAPICall(err)
+		if err != nil {
 			return nil, fmt.Errorf("error creating security group rule for VPC: %w", err)
 		}
 	}
@@ -1545,7 +1647,13 @@ func (s *ClusterScope) createVPC(name string) (*vpcv1.VPC, error) {
 // ReconcileVPCSubnets evaluates the user's intent and reconciles all IBM Cloud VPC subnets.
 //
 //nolint:gocyclo // complexity is acceptable for reconciliation logic
-func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileVPCSubnets")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -1614,7 +1722,9 @@ func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (bool, error) {
 		// If it's already resolved in status, verify it still exists in the cloud
 		if existingStatus != nil && existingStatus.ID != "" {
 			log.V(3).Info("VPC subnet ID already tracked in status, verifying runtime presence", "name", subnetName, "id", existingStatus.ID)
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSubnet")
 			subnetDetails, _, err := s.IBMVPCClient.GetSubnet(&vpcv1.GetSubnetOptions{ID: ptr.To(existingStatus.ID)})
+			endAPICall(err)
 			if err != nil {
 				return false, fmt.Errorf("error verifying active VPC subnet (id: %s): %w", existingStatus.ID, err)
 			}
@@ -1641,7 +1751,7 @@ func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (bool, error) {
 		var subnetDetails *vpcv1.Subnet
 		switch subnetSpec.Type {
 		case infrav1.SourceTypeReference:
-			subnetDetails, err = s.reconcileSubnetReference(subnetSpec.Reference)
+			subnetDetails, err = s.reconcileSubnetReference(ctx, subnetSpec.Reference)
 		case infrav1.SourceTypeProvision:
 			// Zone is optional in a user-supplied VPCSubnets entry; fall back to a
 			// round-robin zone assignment across the region's available zones.
@@ -1649,7 +1759,7 @@ func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (bool, error) {
 				subnetSpec.Zone = vpcZones[i%len(vpcZones)]
 			}
 			// Pass the resolved zone explicitly to the provisioner
-			subnetDetails, err = s.reconcileSubnetProvision(subnetName, subnetSpec.Zone)
+			subnetDetails, err = s.reconcileSubnetProvision(ctx, subnetName, subnetSpec.Zone)
 			anyPending = true // Newly provisioned resources warrant a requeue loop
 		default:
 			return false, fmt.Errorf("unknown VPC subnet source type: %s", subnetSpec.Type)
@@ -1695,14 +1805,18 @@ func (s *ClusterScope) ReconcileVPCSubnets(ctx context.Context) (bool, error) {
 }
 
 // reconcileSubnetReference verifies a referenced external VPC subnet.
-func (s *ClusterScope) reconcileSubnetReference(ref infrav1.ResourceIdentifier) (*vpcv1.Subnet, error) {
+func (s *ClusterScope) reconcileSubnetReference(ctx context.Context, ref infrav1.ResourceIdentifier) (*vpcv1.Subnet, error) {
 	var subnetDetails *vpcv1.Subnet
 	var err error
 
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSubnet")
 		subnetDetails, _, err = s.IBMVPCClient.GetSubnet(&vpcv1.GetSubnetOptions{ID: ptr.To(ref.ID)})
+		endAPICall(err)
 	} else if ref.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCSubnetByName")
 		subnetDetails, err = s.IBMVPCClient.GetVPCSubnetByName(ref.Name)
+		endAPICall(err)
 	} else {
 		return nil, fmt.Errorf("subnet reference configuration must have either ID or Name defined")
 	}
@@ -1718,9 +1832,11 @@ func (s *ClusterScope) reconcileSubnetReference(ref infrav1.ResourceIdentifier) 
 }
 
 // reconcileSubnetProvision handles lookup by name or dynamically creating a new VPC subnet.
-func (s *ClusterScope) reconcileSubnetProvision(name string, zone string) (*vpcv1.Subnet, error) {
+func (s *ClusterScope) reconcileSubnetProvision(ctx context.Context, name string, zone string) (*vpcv1.Subnet, error) {
 	// Look up by name to enforce idempotency
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCSubnetByName")
 	subnetDetails, err := s.IBMVPCClient.GetVPCSubnetByName(name)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed checking subnet presence by name: %w", err)
 	}
@@ -1730,11 +1846,11 @@ func (s *ClusterScope) reconcileSubnetProvision(name string, zone string) (*vpcv
 	}
 
 	// Create a new subnet if it does not exist
-	return s.createVPCSubnet(name, zone)
+	return s.createVPCSubnet(ctx, name, zone)
 }
 
 // createVPCSubnet provisions the raw subnet resource within the Cloud VPC.
-func (s *ClusterScope) createVPCSubnet(name string, zone string) (*vpcv1.Subnet, error) {
+func (s *ClusterScope) createVPCSubnet(ctx context.Context, name string, zone string) (*vpcv1.Subnet, error) {
 	resourceGroupID := s.GetResourceGroupID()
 	if resourceGroupID == "" {
 		return nil, fmt.Errorf("resource group ID is empty")
@@ -1762,7 +1878,9 @@ func (s *ClusterScope) createVPCSubnet(name string, zone string) (*vpcv1.Subnet,
 		},
 	})
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateSubnet")
 	subnetDetails, _, err := s.IBMVPCClient.CreateSubnet(options)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("error invoking VPC CreateSubnet API: %w", err)
 	}
@@ -1787,7 +1905,13 @@ func (s *ClusterScope) updateSubnetStatusList(status infrav1.VPCSubnetStatus) {
 // ReconcileLoadBalancers reconcile loadBalancer.
 //
 //nolint:gocyclo // complexity is acceptable for reconciliation logic
-func (s *ClusterScope) ReconcileLoadBalancers(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileLoadBalancers(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileLoadBalancers")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// Setup defaulting if no load balancers are specified in the spec
@@ -1813,9 +1937,13 @@ func (s *ClusterScope) ReconcileLoadBalancers(ctx context.Context) (bool, error)
 			var err error
 
 			if lbSource.Reference.ID != "" {
+				endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancer")
 				loadBalancer, _, err = s.IBMVPCClient.GetLoadBalancer(&vpcv1.GetLoadBalancerOptions{ID: ptr.To(lbSource.Reference.ID)})
+				endAPICall(err)
 			} else if lbSource.Reference.Name != "" {
+				endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancerByName")
 				loadBalancer, err = s.IBMVPCClient.GetLoadBalancerByName(lbSource.Reference.Name)
+				endAPICall(err)
 			} else {
 				return false, fmt.Errorf("referenced load balancer must have either an ID or Name")
 			}
@@ -1859,9 +1987,11 @@ func (s *ClusterScope) ReconcileLoadBalancers(ctx context.Context) (bool, error)
 		lbID := s.GetLoadBalancerID(lbName)
 		if lbID != "" {
 			log.V(3).Info("Load balancer ID is set, fetching load balancer details", "loadBalancerID", lbID)
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancer")
 			loadBalancer, _, err := s.IBMVPCClient.GetLoadBalancer(&vpcv1.GetLoadBalancerOptions{
 				ID: ptr.To(lbID),
 			})
+			endAPICall(err)
 			if err != nil {
 				return false, fmt.Errorf("failed to fetch load balancer details: %w", err)
 			}
@@ -1982,7 +2112,9 @@ func (s *ClusterScope) checkLoadBalancerPort(lbName string, prov infrav1.LoadBal
 // checkLoadBalancer checks if VPC load balancer by the given name exists in cloud.
 func (s *ClusterScope) checkLoadBalancer(ctx context.Context, name string) (*infrav1.LoadBalancerStatus, error) {
 	log := ctrl.LoggerFrom(ctx)
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancerByName")
 	loadBalancer, err := s.IBMVPCClient.GetLoadBalancerByName(name)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch load balancer details: %w", err)
 	}
@@ -2117,7 +2249,9 @@ func (s *ClusterScope) createLoadBalancer(ctx context.Context, lbName string, pr
 	}
 
 	log.V(5).Info("Creating load balancer", "options", options)
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateLoadBalancer")
 	loadBalancer, _, err := s.IBMVPCClient.CreateLoadBalancer(options)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create load balancer: %w", err)
 	}
@@ -2144,9 +2278,11 @@ func (s *ClusterScope) reconcileRouteModeLoadBalancerResources(ctx context.Conte
 
 	// --- Pools ---
 	// Route-mode NLBs support multiple backend pools but only a single front-end listener.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "ListLoadBalancerPools")
 	poolsResp, _, err := s.IBMVPCClient.ListLoadBalancerPools(&vpcv1.ListLoadBalancerPoolsOptions{
 		LoadBalancerID: &lbID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to list pools for route-mode load balancer %s: %w", lbID, err)
 	}
@@ -2192,6 +2328,7 @@ func (s *ClusterScope) reconcileRouteModeLoadBalancerResources(ctx context.Conte
 		}
 
 		log.Info("Creating backend pool for route-mode load balancer", "loadBalancerID", lbID, "poolName", poolName, "failsafePolicy", failsafeAction)
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateLoadBalancerPool")
 		pool, _, err := s.IBMVPCClient.CreateLoadBalancerPool(&vpcv1.CreateLoadBalancerPoolOptions{
 			LoadBalancerID: &lbID,
 			Algorithm:      core.StringPtr(string(specPool.Algorithm)),
@@ -2207,6 +2344,7 @@ func (s *ClusterScope) reconcileRouteModeLoadBalancerResources(ctx context.Conte
 			},
 			Name: core.StringPtr(poolName),
 		})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to create backend pool %s for route-mode load balancer %s: %w", poolName, lbID, err)
 		}
@@ -2225,15 +2363,18 @@ func (s *ClusterScope) reconcileRouteModeLoadBalancerResources(ctx context.Conte
 	}
 
 	// --- Listener ---
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "ListLoadBalancerListeners")
 	listenersResp, _, err := s.IBMVPCClient.ListLoadBalancerListeners(&vpcv1.ListLoadBalancerListenersOptions{
 		LoadBalancerID: &lbID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to list listeners for route-mode load balancer %s: %w", lbID, err)
 	}
 
 	if len(listenersResp.Listeners) == 0 {
 		log.Info("Creating front-end listener for route-mode load balancer", "loadBalancerID", lbID, "defaultPool", poolName)
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateLoadBalancerListener")
 		_, _, err := s.IBMVPCClient.CreateLoadBalancerListener(&vpcv1.CreateLoadBalancerListenerOptions{
 			LoadBalancerID: &lbID,
 			Protocol:       core.StringPtr(string(infrav1.LoadBalancerListenerProtocolTCP)),
@@ -2244,6 +2385,7 @@ func (s *ClusterScope) reconcileRouteModeLoadBalancerResources(ctx context.Conte
 				ID: &poolID,
 			},
 		})
+		endAPICall(err)
 		if err != nil {
 			return false, fmt.Errorf("failed to create front-end listener for route-mode load balancer %s: %w", lbID, err)
 		}
@@ -2274,7 +2416,13 @@ func (s *ClusterScope) checkLoadBalancerState(ctx context.Context, lb vpcv1.Load
 
 // ReconcileVPCRoutingTables evaluates user intent and reconciles all VPC routing tables.
 // It is a no-op when no routing tables are specified in the spec.
-func (s *ClusterScope) ReconcileVPCRoutingTables(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileVPCRoutingTables(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileVPCRoutingTables")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	if len(s.IBMPowerVSCluster.Spec.VPCRoutingTables) == 0 {
@@ -2346,10 +2494,12 @@ func (s *ClusterScope) reconcileVPCRoutingTable(ctx context.Context, vpcID strin
 		var rtDetails *vpcv1.RoutingTable
 		var err error
 		if refID != "" {
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCRoutingTable")
 			rtDetails, _, err = s.IBMVPCClient.GetVPCRoutingTable(&vpcv1.GetVPCRoutingTableOptions{
 				VPCID: &vpcID,
 				ID:    &refID,
 			})
+			endAPICall(err)
 			if err != nil {
 				return nil, false, fmt.Errorf("error retrieving routing table by id %s: %w", refID, err)
 			}
@@ -2357,7 +2507,9 @@ func (s *ClusterScope) reconcileVPCRoutingTable(ctx context.Context, vpcID strin
 				return nil, false, fmt.Errorf("routing table with id %s not found", refID)
 			}
 		} else {
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCRoutingTableByName")
 			rtDetails, err = s.IBMVPCClient.GetVPCRoutingTableByName(vpcID, refName)
+			endAPICall(err)
 			if err != nil {
 				return nil, false, fmt.Errorf("error retrieving routing table by name %s: %w", refName, err)
 			}
@@ -2378,7 +2530,9 @@ func (s *ClusterScope) reconcileVPCRoutingTable(ctx context.Context, vpcID strin
 
 	case infrav1.SourceTypeProvision:
 		// Look up by name first — may already exist from a previous reconcile.
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCRoutingTableByName")
 		rtDetails, err := s.IBMVPCClient.GetVPCRoutingTableByName(vpcID, routingTable.Provision.Name)
+		endAPICall(err)
 		if err != nil {
 			return nil, false, fmt.Errorf("error retrieving routing table by name %s: %w", routingTable.Provision.Name, err)
 		}
@@ -2482,7 +2636,9 @@ func (s *ClusterScope) createVPCRoutingTable(ctx context.Context, vpcID string, 
 		options.Routes = buildRoutingTableRoutes(provision.Routes)
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateVPCRoutingTable")
 	rtDetails, _, err := s.IBMVPCClient.CreateVPCRoutingTable(options)
+	endAPICall(err)
 	if err != nil {
 		log.V(3).Error(err, "error creating VPC routing table", "name", provision.Name)
 		return fmt.Errorf("error creating VPC routing table: %w", err)
@@ -2524,7 +2680,13 @@ func buildRoutingTableRoutes(routes []infrav1.VPCRoutingTableRoute) []vpcv1.Rout
 }
 
 // ReconcileVPCSecurityGroups evaluates user intent and reconciles all VPC security groups.
-func (s *ClusterScope) ReconcileVPCSecurityGroups(ctx context.Context) error {
+func (s *ClusterScope) ReconcileVPCSecurityGroups(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileVPCSecurityGroups")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	var updatedStatus []infrav1.VPCSecurityGroupStatus
 
@@ -2558,14 +2720,18 @@ func (s *ClusterScope) ReconcileVPCSecurityGroups(ctx context.Context) error {
 }
 
 // reconcileVPCSecurityGroupReference verifies an existing SG exists and returns its status.
-func (s *ClusterScope) reconcileVPCSecurityGroupReference(_ context.Context, ref infrav1.ResourceIdentifier) (*infrav1.VPCSecurityGroupStatus, error) {
+func (s *ClusterScope) reconcileVPCSecurityGroupReference(ctx context.Context, ref infrav1.ResourceIdentifier) (*infrav1.VPCSecurityGroupStatus, error) {
 	var sg *vpcv1.SecurityGroup
 	var err error
 
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroup")
 		sg, _, err = s.IBMVPCClient.GetSecurityGroup(&vpcv1.GetSecurityGroupOptions{ID: ptr.To(ref.ID)})
+		endAPICall(err)
 	} else if ref.Name != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroupByName")
 		sg, err = s.IBMVPCClient.GetSecurityGroupByName(ref.Name)
+		endAPICall(err)
 	} else {
 		return nil, fmt.Errorf("referenced security group must have either ID or Name specified")
 	}
@@ -2589,7 +2755,9 @@ func (s *ClusterScope) reconcileVPCSecurityGroupProvision(ctx context.Context, p
 	}
 
 	// 1. Ensure the Security Group exists
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroupByName")
 	sg, err := s.IBMVPCClient.GetSecurityGroupByName(targetName)
+	endAPICall(err)
 	if err != nil {
 		// Ignore not found errors, return actual API errors
 		if _, ok := err.(*vpc.SecurityGroupByNameNotFound); !ok {
@@ -2603,7 +2771,9 @@ func (s *ClusterScope) reconcileVPCSecurityGroupProvision(ctx context.Context, p
 			return nil, err
 		}
 		// Fetch the newly created SG object
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroup")
 		sg, _, err = s.IBMVPCClient.GetSecurityGroup(&vpcv1.GetSecurityGroupOptions{ID: sgID})
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch newly created security group '%s': %w", targetName, err)
 		}
@@ -2643,7 +2813,9 @@ func (s *ClusterScope) createVPCSecurityGroup(ctx context.Context, name string) 
 		},
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateSecurityGroup")
 	securityGroup, _, err := s.IBMVPCClient.CreateSecurityGroup(options)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("error creating VPC security group: %w", err)
 	}
@@ -2817,7 +2989,7 @@ func (s *ClusterScope) createVPCSecurityGroupRule(ctx context.Context, securityG
 	log := ctrl.LoggerFrom(ctx)
 
 	// 1. Resolve Remote Target
-	remoteOption, err := s.resolveRuleRemote(remote)
+	remoteOption, err := s.resolveRuleRemote(ctx, remote)
 	if err != nil {
 		return "", err
 	}
@@ -2867,7 +3039,9 @@ func (s *ClusterScope) createVPCSecurityGroupRule(ctx context.Context, securityG
 	log.V(3).Info("Creating VPC security group rule", "securityGroupID", securityGroupID, "direction", direction, "protocol", protocol)
 
 	// 4. Execute API Call
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "CreateSecurityGroupRule")
 	ruleIntf, _, err := s.IBMVPCClient.CreateSecurityGroupRule(options)
+	endAPICall(err)
 	if err != nil {
 		return "", fmt.Errorf("failed to execute CreateSecurityGroupRule API: %w", err)
 	}
@@ -2888,11 +3062,13 @@ func (s *ClusterScope) createVPCSecurityGroupRule(ctx context.Context, securityG
 }
 
 // resolveRuleRemote resolves a CRD remote to the SDK prototype, looking up subnet CIDRs and SG CRNs as needed.
-func (s *ClusterScope) resolveRuleRemote(remote infrav1.VPCSecurityGroupRuleRemote) (*vpcv1.SecurityGroupRuleRemotePrototype, error) {
+func (s *ClusterScope) resolveRuleRemote(ctx context.Context, remote infrav1.VPCSecurityGroupRuleRemote) (*vpcv1.SecurityGroupRuleRemotePrototype, error) {
 	remoteOption := &vpcv1.SecurityGroupRuleRemotePrototype{}
 	switch remote.RemoteType {
 	case infrav1.VPCSecurityGroupRuleRemoteTypeCIDR:
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCSubnetByName")
 		cidrSubnet, err := s.IBMVPCClient.GetVPCSubnetByName(remote.CIDRSubnetName)
+		endAPICall(err)
 		if err != nil || cidrSubnet == nil {
 			return nil, fmt.Errorf("failed to find VPC subnet by name '%s': %w", remote.CIDRSubnetName, err)
 		}
@@ -2900,7 +3076,9 @@ func (s *ClusterScope) resolveRuleRemote(remote infrav1.VPCSecurityGroupRuleRemo
 	case infrav1.VPCSecurityGroupRuleRemoteTypeAddress:
 		remoteOption.Address = ptr.To(remote.Address)
 	case infrav1.VPCSecurityGroupRuleRemoteTypeSG:
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroupByName")
 		sg, err := s.IBMVPCClient.GetSecurityGroupByName(remote.SecurityGroupName)
+		endAPICall(err)
 		if err != nil || sg == nil {
 			return nil, fmt.Errorf("failed to find VPC security group by name '%s': %w", remote.SecurityGroupName, err)
 		}
@@ -2913,7 +3091,13 @@ func (s *ClusterScope) resolveRuleRemote(remote infrav1.VPCSecurityGroupRuleRemo
 }
 
 // ReconcileCOSInstance evaluates the user's intent and reconciles the COS instance and bucket.
-func (s *ClusterScope) ReconcileCOSInstance(ctx context.Context) error {
+func (s *ClusterScope) ReconcileCOSInstance(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileCOSInstance")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -2988,9 +3172,11 @@ func (s *ClusterScope) verifyCOSInstanceByID(ctx context.Context, id string) (in
 	log := ctrl.LoggerFrom(ctx)
 	log.V(3).Info("COS Instance ID is set, verifying presence in cloud", "id", id)
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 	instance, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 		ID: &id,
 	})
+	endAPICall(err)
 	if err != nil {
 		return "", "", "", fmt.Errorf("failed to fetch COS instance (id: %s) details: %w", id, err)
 	}
@@ -3130,7 +3316,9 @@ func (s *ClusterScope) reconcileCOSHMACKey(ctx context.Context, instanceCRN stri
 		Parameters: params,
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "CreateResourceKey")
 	resourceKey, _, err := s.ResourceClient.CreateResourceKey(keyOpts)
+	endAPICall(err)
 	if err != nil {
 		return fmt.Errorf("failed to create COS HMAC resource key: %w", err)
 	}
@@ -3184,11 +3372,13 @@ func (s *ClusterScope) reconcileCOSHMACKey(ctx context.Context, instanceCRN stri
 }
 
 // reconcileCOSReference handles verifying an explicitly referenced COS instance.
-func (s *ClusterScope) reconcileCOSReference(_ context.Context, ref infrav1.ResourceIdentifier) (*resourcecontrollerv2.ResourceInstance, error) {
+func (s *ClusterScope) reconcileCOSReference(ctx context.Context, ref infrav1.ResourceIdentifier) (*resourcecontrollerv2.ResourceInstance, error) {
 	if ref.ID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 		instance, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 			ID: &ref.ID,
 		})
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed fetching referenced COS instance by ID: %w", err)
 		}
@@ -3202,7 +3392,9 @@ func (s *ClusterScope) reconcileCOSReference(_ context.Context, ref infrav1.Reso
 			ResourceID:     resourcecontroller.CosResourceID,
 			ResourcePlanID: resourcecontroller.GetCOSResourcePlanID(),
 		}
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 		instance, err := s.ResourceClient.GetResourceInstanceByFilter(filter)
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("failed fetching referenced COS instance by Name: %w", err)
 		}
@@ -3224,7 +3416,9 @@ func (s *ClusterScope) reconcileCOSProvision(ctx context.Context, name string) (
 		ResourceID:     resourcecontroller.CosResourceID,
 		ResourcePlanID: resourcecontroller.GetCOSResourcePlanID(),
 	}
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 	instance, err := s.ResourceClient.GetResourceInstanceByFilter(filter)
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed checking for existing COS instance: %w", err)
 	}
@@ -3242,12 +3436,14 @@ func (s *ClusterScope) reconcileCOSProvision(ctx context.Context, name string) (
 	}
 
 	target := "Global"
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameResourceController, "CreateResourceInstance")
 	newInstance, _, err := s.ResourceClient.CreateResourceInstance(&resourcecontrollerv2.CreateResourceInstanceOptions{
 		Name:           ptr.To(name),
 		Target:         ptr.To(target),
 		ResourceGroup:  ptr.To(resourceGroupID),
 		ResourcePlanID: ptr.To(resourcecontroller.GetCOSResourcePlanID()),
 	})
+	endAPICall(err)
 	if err != nil {
 		return nil, fmt.Errorf("failed creating COS instance via API: %w", err)
 	}
@@ -3285,7 +3481,9 @@ func (s *ClusterScope) reconcileCOSBucket(ctx context.Context, bucketName string
 	log := ctrl.LoggerFrom(ctx)
 
 	// Attempt to get the bucket
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameCOS, "GetBucketByName")
 	_, err := s.COSClient.GetBucketByName(bucketName)
+	endAPICall(err)
 	if err == nil {
 		log.V(3).Info("COS bucket already exists in cloud", "bucketName", bucketName)
 		return nil
@@ -3306,7 +3504,9 @@ func (s *ClusterScope) reconcileCOSBucket(ctx context.Context, bucketName string
 			Bucket: ptr.To(bucketName),
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameCOS, "CreateBucket")
 		out, err := s.COSClient.CreateBucket(input)
+		endAPICall(err)
 		if err != nil {
 			if createErr, isAwsErr := err.(awserr.Error); isAwsErr {
 				// BucketAlreadyOwnedByYou means we own it
@@ -3332,14 +3532,16 @@ func (s *ClusterScope) reconcileCOSBucket(ctx context.Context, bucketName string
 }
 
 // fetchVPCCRN returns VPC CRN.
-func (s *ClusterScope) fetchVPCCRN() (*string, error) {
+func (s *ClusterScope) fetchVPCCRN(ctx context.Context) (*string, error) {
 	vpcID := s.IBMPowerVSCluster.Status.VPC.ID
 	if vpcID == "" {
 		return nil, fmt.Errorf("failed to fetch VPC ID for VPC %v, ID is empty", s.IBMPowerVSCluster.Status.VPC.ID)
 	}
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPC")
 	vpcDetails, _, err := s.IBMVPCClient.GetVPC(&vpcv1.GetVPCOptions{
 		ID: ptr.To(vpcID),
 	})
+	endAPICall(err)
 	if err != nil {
 		return nil, err
 	}
@@ -3347,11 +3549,13 @@ func (s *ClusterScope) fetchVPCCRN() (*string, error) {
 }
 
 // fetchPowerVSWorkspaceCRN returns PowerVS workspace CRN.
-func (s *ClusterScope) fetchPowerVSWorkspaceCRN() (*string, error) {
+func (s *ClusterScope) fetchPowerVSWorkspaceCRN(ctx context.Context) (*string, error) {
 	workspaceID := s.IBMPowerVSCluster.Status.Workspace.ID
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 	workspace, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 		ID: &workspaceID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return nil, err
 	}
@@ -3362,7 +3566,13 @@ func (s *ClusterScope) fetchPowerVSWorkspaceCRN() (*string, error) {
 }
 
 // DeleteVPCSecurityGroups deletes managed VPC security groups provisioned by the controller.
-func (s *ClusterScope) DeleteVPCSecurityGroups(ctx context.Context) error {
+func (s *ClusterScope) DeleteVPCSecurityGroups(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteVPCSecurityGroups")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// Build a set of security group names that the controller provisioned.
@@ -3385,9 +3595,12 @@ func (s *ClusterScope) DeleteVPCSecurityGroups(ctx context.Context) error {
 		}
 
 		// 3. Verify existence before deletion
-		if _, resp, err := s.IBMVPCClient.GetSecurityGroup(&vpcv1.GetSecurityGroupOptions{
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSecurityGroup")
+		_, resp, err := s.IBMVPCClient.GetSecurityGroup(&vpcv1.GetSecurityGroupOptions{
 			ID: ptr.To(sgStatus.ID),
-		}); err != nil {
+		})
+		endAPICall(err)
+		if err != nil {
 			if resp != nil && resp.StatusCode == ResourceNotFoundCode {
 				log.Info("VPC security group has already been deleted from cloud", "securityGroupID", sgStatus.ID)
 				continue
@@ -3401,7 +3614,10 @@ func (s *ClusterScope) DeleteVPCSecurityGroups(ctx context.Context) error {
 			ID: ptr.To(sgStatus.ID),
 		}
 
-		if _, err := s.IBMVPCClient.DeleteSecurityGroup(options); err != nil {
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "DeleteSecurityGroup")
+		_, err = s.IBMVPCClient.DeleteSecurityGroup(options)
+		endAPICall(err)
+		if err != nil {
 			return fmt.Errorf("failed to execute DeleteSecurityGroup API for '%s': %w", sgStatus.ID, err)
 		}
 
@@ -3413,7 +3629,13 @@ func (s *ClusterScope) DeleteVPCSecurityGroups(ctx context.Context) error {
 
 // DeleteVPCRoutingTables deletes controller-provisioned VPC routing tables tracked in status.
 // Referenced (not provisioned) routing tables are skipped.
-func (s *ClusterScope) DeleteVPCRoutingTables(ctx context.Context) error {
+func (s *ClusterScope) DeleteVPCRoutingTables(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteVPCRoutingTables")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// Build the set of names the controller provisioned.
@@ -3433,10 +3655,12 @@ func (s *ClusterScope) DeleteVPCRoutingTables(ctx context.Context) error {
 		}
 
 		// Verify it still exists.
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCRoutingTable")
 		rt, resp, err := s.IBMVPCClient.GetVPCRoutingTable(&vpcv1.GetVPCRoutingTableOptions{
 			VPCID: &vpcID,
 			ID:    &rtStatus.ID,
 		})
+		endAPICall(err)
 		if err != nil {
 			if resp != nil && resp.StatusCode == ResourceNotFoundCode {
 				log.Info("VPC routing table already deleted from cloud", "routingTableID", rtStatus.ID)
@@ -3449,10 +3673,13 @@ func (s *ClusterScope) DeleteVPCRoutingTables(ctx context.Context) error {
 		}
 
 		log.V(3).Info("Deleting VPC routing table", "routingTableID", rtStatus.ID, "routingTableName", rtStatus.Name)
-		if _, err := s.IBMVPCClient.DeleteVPCRoutingTable(&vpcv1.DeleteVPCRoutingTableOptions{
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "DeleteVPCRoutingTable")
+		_, err = s.IBMVPCClient.DeleteVPCRoutingTable(&vpcv1.DeleteVPCRoutingTableOptions{
 			VPCID: &vpcID,
 			ID:    &rtStatus.ID,
-		}); err != nil {
+		})
+		endAPICall(err)
+		if err != nil {
 			return fmt.Errorf("failed to delete VPC routing table '%s': %w", rtStatus.ID, err)
 		}
 		log.Info("VPC routing table deleted", "routingTableID", rtStatus.ID, "routingTableName", rtStatus.Name)
@@ -3463,7 +3690,13 @@ func (s *ClusterScope) DeleteVPCRoutingTables(ctx context.Context) error {
 
 // ReconcileVPCPublicGateways evaluates user intent and reconciles all VPC public gateways.
 // It is a no-op when no public gateways are specified in the spec.
-func (s *ClusterScope) ReconcileVPCPublicGateways(ctx context.Context) (bool, error) {
+func (s *ClusterScope) ReconcileVPCPublicGateways(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.ReconcileVPCPublicGateways")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	if len(s.IBMPowerVSCluster.Spec.VPCPublicGateways) == 0 {
 		return false, nil
@@ -3507,9 +3740,11 @@ func (s *ClusterScope) reconcileVPCPublicGateway(ctx context.Context, vpcID, res
 	case infrav1.SourceTypeReference:
 		ref := pgwSpec.Reference
 		if ref.ID != "" {
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetPublicGateway")
 			pgw, _, err := s.IBMVPCClient.GetPublicGateway(&vpcv1.GetPublicGatewayOptions{
 				ID: &ref.ID,
 			})
+			endAPICall(err)
 			if err != nil {
 				return nil, fmt.Errorf("error retrieving public gateway by id %s: %w", ref.ID, err)
 			}
@@ -3523,7 +3758,9 @@ func (s *ClusterScope) reconcileVPCPublicGateway(ctx context.Context, vpcID, res
 			}, nil
 		}
 		// Reference by name.
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCPublicGatewayByName")
 		existing, err := s.IBMVPCClient.GetVPCPublicGatewayByName(ref.Name, resourceGroupID)
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("error retrieving public gateway by name %s: %w", ref.Name, err)
 		}
@@ -3539,7 +3776,9 @@ func (s *ClusterScope) reconcileVPCPublicGateway(ctx context.Context, vpcID, res
 	case infrav1.SourceTypeProvision:
 		name := pgwSpec.Provision.Name
 		// Look up by name in the resource group — idempotent if already provisioned.
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCPublicGatewayByName")
 		existing, err := s.IBMVPCClient.GetVPCPublicGatewayByName(name, resourceGroupID)
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("error retrieving public gateway by name %s: %w", name, err)
 		}
@@ -3557,6 +3796,7 @@ func (s *ClusterScope) reconcileVPCPublicGateway(ctx context.Context, vpcID, res
 		}
 
 		log.V(3).Info("Creating VPC public gateway", "name", name, "zone", pgwSpec.Zone)
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "CreatePublicGateway")
 		created, _, err := s.IBMVPCClient.CreatePublicGateway(&vpcv1.CreatePublicGatewayOptions{
 			Name: &name,
 			VPC: &vpcv1.VPCIdentityByID{
@@ -3569,6 +3809,7 @@ func (s *ClusterScope) reconcileVPCPublicGateway(ctx context.Context, vpcID, res
 				ID: &resourceGroupID,
 			},
 		})
+		endAPICall(err)
 		if err != nil {
 			return nil, fmt.Errorf("error creating VPC public gateway %q: %w", name, err)
 		}
@@ -3597,7 +3838,7 @@ func zoneNameFromPGW(pgw *vpcv1.PublicGateway) string {
 }
 
 // resolvePublicGateway resolves a ResourceIdentifier into an ID and Name of a Public Gateway.
-func (s *ClusterScope) resolvePublicGateway(pgwRef infrav1.ResourceIdentifier) (string, string, error) {
+func (s *ClusterScope) resolvePublicGateway(ctx context.Context, pgwRef infrav1.ResourceIdentifier) (string, string, error) {
 	if pgwRef.ID != "" {
 		return pgwRef.ID, pgwRef.Name, nil
 	}
@@ -3614,7 +3855,9 @@ func (s *ClusterScope) resolvePublicGateway(pgwRef infrav1.ResourceIdentifier) (
 
 	// 2. Query VPC by name
 	resourceGroupID := s.GetResourceGroupID()
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPCPublicGatewayByName")
 	existing, err := s.IBMVPCClient.GetVPCPublicGatewayByName(pgwRef.Name, resourceGroupID)
+	endAPICall(err)
 	if err != nil {
 		return "", "", fmt.Errorf("failed checking public gateway presence by name %q: %w", pgwRef.Name, err)
 	}
@@ -3638,7 +3881,7 @@ func (s *ClusterScope) reconcileSubnetPublicGateway(ctx context.Context, subnetI
 		return nil, nil
 	}
 
-	targetID, targetName, err := s.resolvePublicGateway(*pgwRef)
+	targetID, targetName, err := s.resolvePublicGateway(ctx, *pgwRef)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve public gateway for subnet %s: %w", subnetID, err)
 	}
@@ -3657,7 +3900,10 @@ func (s *ClusterScope) reconcileSubnetPublicGateway(ctx context.Context, subnetI
 	options.SetPublicGatewayIdentity(&vpcv1.PublicGatewayIdentity{
 		ID: &targetID,
 	})
-	if _, _, err := s.IBMVPCClient.SetSubnetPublicGateway(options); err != nil {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "SetSubnetPublicGateway")
+	_, _, err = s.IBMVPCClient.SetSubnetPublicGateway(options)
+	endAPICall(err)
+	if err != nil {
 		return nil, fmt.Errorf("failed to attach public gateway %s to subnet %s: %w", targetID, subnetID, err)
 	}
 
@@ -3671,7 +3917,13 @@ func (s *ClusterScope) reconcileSubnetPublicGateway(ctx context.Context, subnetI
 // DeleteVPCPublicGateways deletes controller-provisioned VPC public gateways tracked in status.
 // For Reference-type subnets that had a public gateway attached via VPCSubnetSource.PublicGateway,
 // the attachment is removed but the gateway itself is not deleted (it is not owned by the controller).
-func (s *ClusterScope) DeleteVPCPublicGateways(ctx context.Context) error {
+func (s *ClusterScope) DeleteVPCPublicGateways(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteVPCPublicGateways")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// Detach public gateways from Reference-type subnets.
@@ -3693,9 +3945,11 @@ func (s *ClusterScope) DeleteVPCPublicGateways(ctx context.Context) error {
 			continue
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetPublicGateway")
 		pgw, resp, err := s.IBMVPCClient.GetPublicGateway(&vpcv1.GetPublicGatewayOptions{
 			ID: &pgwStatus.ID,
 		})
+		endAPICall(err)
 		if err != nil {
 			if resp != nil && resp.StatusCode == ResourceNotFoundCode {
 				log.Info("VPC public gateway already deleted from cloud", "publicGatewayID", pgwStatus.ID)
@@ -3711,9 +3965,12 @@ func (s *ClusterScope) DeleteVPCPublicGateways(ctx context.Context) error {
 		s.detachGatewayFromSubnets(ctx, pgwStatus.ID, pgwStatus.Name)
 
 		log.V(3).Info("Deleting VPC public gateway", "publicGatewayID", pgwStatus.ID, "publicGatewayName", pgwStatus.Name)
-		if _, err := s.IBMVPCClient.DeletePublicGateway(&vpcv1.DeletePublicGatewayOptions{
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "DeletePublicGateway")
+		_, err = s.IBMVPCClient.DeletePublicGateway(&vpcv1.DeletePublicGatewayOptions{
 			ID: &pgwStatus.ID,
-		}); err != nil {
+		})
+		endAPICall(err)
+		if err != nil {
 			return fmt.Errorf("failed to delete VPC public gateway '%s': %w", pgwStatus.ID, err)
 		}
 		log.Info("VPC public gateway deleted", "publicGatewayID", pgwStatus.ID, "publicGatewayName", pgwStatus.Name)
@@ -3744,7 +4001,10 @@ func (s *ClusterScope) detachReferencedSubnetGateways(ctx context.Context) {
 			log.Info("Detaching public gateway from referenced subnet", "subnetID", subnetStatus.ID, "publicGatewayID", subnetStatus.PublicGateway.ID)
 			unsetOptions := &vpcv1.UnsetSubnetPublicGatewayOptions{}
 			unsetOptions.SetID(subnetStatus.ID)
-			if _, err := s.IBMVPCClient.UnsetSubnetPublicGateway(unsetOptions); err != nil {
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "UnsetSubnetPublicGateway")
+			_, err := s.IBMVPCClient.UnsetSubnetPublicGateway(unsetOptions)
+			endAPICall(err)
+			if err != nil {
 				log.V(3).Info("UnsetSubnetPublicGateway on referenced subnet returned error (may already be detached)", "subnetID", subnetStatus.ID, "error", err)
 			}
 		}
@@ -3767,7 +4027,10 @@ func (s *ClusterScope) detachGatewayFromSubnets(ctx context.Context, gatewayID, 
 		log.V(3).Info("Detaching public gateway from subnet before gateway deletion", "subnetID", subnetStatus.ID, "publicGatewayID", gatewayID)
 		unsetOptions := &vpcv1.UnsetSubnetPublicGatewayOptions{}
 		unsetOptions.SetID(subnetStatus.ID)
-		if _, err := s.IBMVPCClient.UnsetSubnetPublicGateway(unsetOptions); err != nil {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "UnsetSubnetPublicGateway")
+		_, err := s.IBMVPCClient.UnsetSubnetPublicGateway(unsetOptions)
+		endAPICall(err)
+		if err != nil {
 			log.V(3).Info("UnsetSubnetPublicGateway returned error during teardown (may already be detached)", "subnetID", subnetStatus.ID, "error", err)
 		}
 	}
@@ -3776,7 +4039,13 @@ func (s *ClusterScope) detachGatewayFromSubnets(ctx context.Context, gatewayID, 
 // DeleteLoadBalancer deletes provisioned load balancers.
 //
 //nolint:gocyclo // complexity is acceptable for deletion logic
-func (s *ClusterScope) DeleteLoadBalancer(ctx context.Context) (bool, error) {
+func (s *ClusterScope) DeleteLoadBalancer(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteLoadBalancer")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	var errs []error
 	requeue := false
@@ -3833,15 +4102,19 @@ func (s *ClusterScope) DeleteLoadBalancer(ctx context.Context) (bool, error) {
 		// Efficient Fetch: Only use the ID if we have it, otherwise fallback to Name
 		if lbID != "" {
 			var resp *core.DetailedResponse
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancer")
 			cloudLB, resp, err = s.IBMVPCClient.GetLoadBalancer(&vpcv1.GetLoadBalancerOptions{
 				ID: ptr.To(lbID),
 			})
+			endAPICall(err)
 			// Check if the cloud returned a 404 (Not Found)
 			if err != nil && resp != nil && resp.StatusCode == ResourceNotFoundCode {
 				isNotFound = true
 			}
 		} else {
+			endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetLoadBalancerByName")
 			cloudLB, err = s.IBMVPCClient.GetLoadBalancerByName(lbName)
+			endAPICall(err)
 			if err == nil && cloudLB == nil {
 				isNotFound = true
 			}
@@ -3872,9 +4145,12 @@ func (s *ClusterScope) DeleteLoadBalancer(ctx context.Context) (bool, error) {
 
 		// Issue the direct deletion command
 		log.Info("Sending delete request for load balancer", "name", lbName, "id", lbID)
-		if _, err = s.IBMVPCClient.DeleteLoadBalancer(&vpcv1.DeleteLoadBalancerOptions{
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "DeleteLoadBalancer")
+		_, err = s.IBMVPCClient.DeleteLoadBalancer(&vpcv1.DeleteLoadBalancerOptions{
 			ID: ptr.To(lbID),
-		}); err != nil {
+		})
+		endAPICall(err)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to trigger deletion for load balancer %s: %w", lbName, err))
 			continue
 		}
@@ -3890,7 +4166,13 @@ func (s *ClusterScope) DeleteLoadBalancer(ctx context.Context) (bool, error) {
 }
 
 // DeleteVPCSubnets handles tearing down IBM Cloud VPC subnets if they were provisioned by the controller.
-func (s *ClusterScope) DeleteVPCSubnets(ctx context.Context) (bool, error) {
+func (s *ClusterScope) DeleteVPCSubnets(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteVPCSubnets")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 	var errs []error
@@ -3932,7 +4214,9 @@ func (s *ClusterScope) DeleteVPCSubnets(ctx context.Context) (bool, error) {
 		}
 
 		// 3. Fetch current state from IBM Cloud
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetSubnet")
 		net, resp, err := s.IBMVPCClient.GetSubnet(&vpcv1.GetSubnetOptions{ID: ptr.To(subnetRef.ID)})
+		endAPICall(err)
 		if err != nil {
 			// If it's completely gone, we successfully deleted it.
 			if resp != nil && resp.StatusCode == ResourceNotFoundCode {
@@ -3954,7 +4238,10 @@ func (s *ClusterScope) DeleteVPCSubnets(ctx context.Context) (bool, error) {
 
 		// 5. Issue the Delete API Call
 		log.Info("Issuing delete command for VPC subnet", "id", subnetRef.ID, "name", subnetRef.Name)
-		if _, err = s.IBMVPCClient.DeleteSubnet(&vpcv1.DeleteSubnetOptions{ID: net.ID}); err != nil {
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "DeleteSubnet")
+		_, err = s.IBMVPCClient.DeleteSubnet(&vpcv1.DeleteSubnetOptions{ID: net.ID})
+		endAPICall(err)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to delete VPC subnet (id: %s): %w", subnetRef.ID, err))
 			updatedStatus = append(updatedStatus, subnetRef)
 			continue
@@ -3975,7 +4262,13 @@ func (s *ClusterScope) DeleteVPCSubnets(ctx context.Context) (bool, error) {
 }
 
 // DeleteVPC handles tearing down the IBM Cloud VPC if it was provisioned by the controller.
-func (s *ClusterScope) DeleteVPC(ctx context.Context) (bool, error) {
+func (s *ClusterScope) DeleteVPC(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteVPC")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -3993,9 +4286,11 @@ func (s *ClusterScope) DeleteVPC(ctx context.Context) (bool, error) {
 	}
 
 	// 3. Fetch the current runtime state of the VPC from IBM Cloud.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameVPC, "GetVPC")
 	vpcDetails, resp, err := s.IBMVPCClient.GetVPC(&vpcv1.GetVPCOptions{
 		ID: ptr.To(vpcID),
 	})
+	endAPICall(err)
 
 	if err != nil {
 		if resp != nil && resp.StatusCode == ResourceNotFoundCode {
@@ -4022,9 +4317,12 @@ func (s *ClusterScope) DeleteVPC(ctx context.Context) (bool, error) {
 
 	// 5. Issue the actual Delete call to the IBM Cloud VPC API.
 	log.Info("Issuing delete command for VPC", "vpcID", vpcID, "name", *vpcDetails.Name)
-	if _, err = s.IBMVPCClient.DeleteVPC(&vpcv1.DeleteVPCOptions{
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameVPC, "DeleteVPC")
+	_, err = s.IBMVPCClient.DeleteVPC(&vpcv1.DeleteVPCOptions{
 		ID: vpcDetails.ID,
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		return false, fmt.Errorf("failed to delete VPC (id: %s): %w", vpcID, err)
 	}
 
@@ -4033,7 +4331,13 @@ func (s *ClusterScope) DeleteVPC(ctx context.Context) (bool, error) {
 }
 
 // DeleteTransitGateway deletes transit gateway.
-func (s *ClusterScope) DeleteTransitGateway(ctx context.Context) (bool, error) {
+func (s *ClusterScope) DeleteTransitGateway(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteTransitGateway")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// 1. If we don't have an ID in status, there is nothing to delete/clean up
@@ -4043,9 +4347,11 @@ func (s *ClusterScope) DeleteTransitGateway(ctx context.Context) (bool, error) {
 	}
 
 	// 2. Fetch the current state from the cloud
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGateway")
 	tg, resp, err := s.TransitGatewayClient.GetTransitGateway(&tgapiv1.GetTransitGatewayOptions{
 		ID: ptr.To(tgID),
 	})
+	endAPICall(err)
 
 	if err != nil {
 		if resp != nil && resp.StatusCode == ResourceNotFoundCode {
@@ -4079,9 +4385,12 @@ func (s *ClusterScope) DeleteTransitGateway(ctx context.Context) (bool, error) {
 
 	// 6. Intent is Provision, so we issue the deletion command to IBM Cloud
 	log.Info("Deleting Transit Gateway", "id", tgID)
-	if _, err = s.TransitGatewayClient.DeleteTransitGateway(&tgapiv1.DeleteTransitGatewayOptions{
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameTransitGateway, "DeleteTransitGateway")
+	_, err = s.TransitGatewayClient.DeleteTransitGateway(&tgapiv1.DeleteTransitGatewayOptions{
 		ID: ptr.To(tgID),
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		return false, fmt.Errorf("failed to issue delete for transit gateway: %w", err)
 	}
 
@@ -4104,10 +4413,12 @@ func (s *ClusterScope) deleteTransitGatewayConnections(ctx context.Context, tg *
 			return false, nil
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameTransitGateway, "GetTransitGatewayConnection")
 		conn, resp, err := s.TransitGatewayClient.GetTransitGatewayConnection(&tgapiv1.GetTransitGatewayConnectionOptions{
 			TransitGatewayID: tg.ID,
 			ID:               ptr.To(connID),
 		})
+		endAPICall(err)
 
 		if err != nil {
 			if resp != nil && resp.StatusCode == ResourceNotFoundCode {
@@ -4123,10 +4434,13 @@ func (s *ClusterScope) deleteTransitGatewayConnections(ctx context.Context, tg *
 			return true, nil
 		}
 
-		if _, err = s.TransitGatewayClient.DeleteTransitGatewayConnection(&tgapiv1.DeleteTransitGatewayConnectionOptions{
+		endAPICall = telemetry.StartAPICall(ctx, serviceNameTransitGateway, "DeleteTransitGatewayConnection")
+		_, err = s.TransitGatewayClient.DeleteTransitGatewayConnection(&tgapiv1.DeleteTransitGatewayConnectionOptions{
 			ID:               ptr.To(connID),
 			TransitGatewayID: tg.ID,
-		}); err != nil {
+		})
+		endAPICall(err)
+		if err != nil {
 			return false, fmt.Errorf("failed to delete transit gateway connection: %w", err)
 		}
 
@@ -4162,7 +4476,13 @@ func (s *ClusterScope) deleteTransitGatewayConnections(ctx context.Context, tg *
 
 // DeleteDHCPNetwork deletes provisioned network resources (DHCP server or DHCP subnet network)
 // based on the cluster configuration.
-func (s *ClusterScope) DeleteDHCPNetwork(ctx context.Context) error {
+func (s *ClusterScope) DeleteDHCPNetwork(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteDHCPNetwork")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 
 	// 1. Check if we provisioned this network
@@ -4198,7 +4518,9 @@ func (s *ClusterScope) deleteNetworkProvisionDHCPServer(ctx context.Context) err
 	}
 
 	// 2. Fetch the server to verify it exists
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetDHCPServer")
 	server, err := s.IBMPowerVSClient.GetDHCPServer(ctx, dhcpID)
+	endAPICall(err)
 	if err != nil {
 		// If it's a 404, we're already done!
 		if strings.Contains(err.Error(), string(DHCPServerNotFound)) {
@@ -4210,7 +4532,10 @@ func (s *ClusterScope) deleteNetworkProvisionDHCPServer(ctx context.Context) err
 
 	// 3. Issue the delete command
 	log.Info("Deleting provisioned DHCP server", "dhcpServerID", *server.ID)
-	if err = s.IBMPowerVSClient.DeleteDHCPServer(ctx, *server.ID); err != nil {
+	endAPICall = telemetry.StartAPICall(ctx, serviceNamePowerVS, "DeleteDHCPServer")
+	err = s.IBMPowerVSClient.DeleteDHCPServer(ctx, *server.ID)
+	endAPICall(err)
+	if err != nil {
 		return fmt.Errorf("failed to delete DHCP server: %w", err)
 	}
 
@@ -4229,7 +4554,9 @@ func (s *ClusterScope) deleteNetworkProvisionDHCPSubnet(ctx context.Context) err
 	}
 
 	// Verify existence before attempting delete; treat a 404 as already deleted.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetNetworkByID")
 	network, err := s.IBMPowerVSClient.GetNetworkByID(ctx, networkID)
+	endAPICall(err)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "404") {
 			log.Info("DHCP subnet network no longer exists in IBM Cloud", "networkID", networkID)
@@ -4243,7 +4570,10 @@ func (s *ClusterScope) deleteNetworkProvisionDHCPSubnet(ctx context.Context) err
 	}
 
 	log.Info("Deleting provisioned DHCP subnet network", "networkID", networkID)
-	if err = s.IBMPowerVSClient.DeleteNetwork(ctx, networkID); err != nil {
+	endAPICall = telemetry.StartAPICall(ctx, serviceNamePowerVS, "DeleteNetwork")
+	err = s.IBMPowerVSClient.DeleteNetwork(ctx, networkID)
+	endAPICall(err)
+	if err != nil {
 		return fmt.Errorf("failed to delete DHCP subnet network %q: %w", networkID, err)
 	}
 
@@ -4251,7 +4581,13 @@ func (s *ClusterScope) deleteNetworkProvisionDHCPSubnet(ctx context.Context) err
 }
 
 // DeleteWorkspace deletes the PowerVS workspace if it was provisioned by the controller.
-func (s *ClusterScope) DeleteWorkspace(ctx context.Context) (bool, error) {
+func (s *ClusterScope) DeleteWorkspace(ctx context.Context) (_ bool, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteWorkspace")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -4269,9 +4605,11 @@ func (s *ClusterScope) DeleteWorkspace(ctx context.Context) (bool, error) {
 	}
 
 	// 3. Fetch the current state of the workspace from IBM Cloud.
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 	workspace, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 		ID: &workspaceID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return false, fmt.Errorf("failed to fetch PowerVS workspace: %w", err)
 	}
@@ -4284,9 +4622,12 @@ func (s *ClusterScope) DeleteWorkspace(ctx context.Context) (bool, error) {
 
 	// 5. Trigger the deletion.
 	log.Info("Deleting PowerVS workspace", "workspaceID", workspaceID)
-	if _, err = s.ResourceClient.DeleteResourceInstance(&resourcecontrollerv2.DeleteResourceInstanceOptions{
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameResourceController, "DeleteResourceInstance")
+	_, err = s.ResourceClient.DeleteResourceInstance(&resourcecontrollerv2.DeleteResourceInstanceOptions{
 		ID: &workspaceID,
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		return false, fmt.Errorf("failed to delete PowerVS workspace: %w", err)
 	}
 
@@ -4296,7 +4637,13 @@ func (s *ClusterScope) DeleteWorkspace(ctx context.Context) (bool, error) {
 
 // DeleteCOSInstance handles tearing down the IBM Cloud COS instance and its contents
 // if it was provisioned by the controller.
-func (s *ClusterScope) DeleteCOSInstance(ctx context.Context) error {
+func (s *ClusterScope) DeleteCOSInstance(ctx context.Context) (reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ClusterScope.DeleteCOSInstance")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	cluster := s.IBMPowerVSCluster
 
@@ -4314,9 +4661,11 @@ func (s *ClusterScope) DeleteCOSInstance(ctx context.Context) error {
 	instanceID := cluster.Status.COSInstance.ID
 
 	// 3. Fetch the current state from IBM Cloud
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 	cosInstance, resp, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 		ID: &instanceID,
 	})
+	endAPICall(err)
 	if err != nil {
 		// If it's completely gone, we successfully finished deletion.
 		if resp != nil && resp.StatusCode == ResourceNotFoundCode {
@@ -4354,10 +4703,13 @@ func (s *ClusterScope) DeleteCOSInstance(ctx context.Context) error {
 
 	// 6. Issue the recursive Delete API Call
 	log.Info("Issuing recursive delete command for managed COS service instance", "id", instanceID, "name", cluster.Status.COSInstance.Name)
-	if _, err = s.ResourceClient.DeleteResourceInstance(&resourcecontrollerv2.DeleteResourceInstanceOptions{
+	endAPICall = telemetry.StartAPICall(ctx, serviceNameResourceController, "DeleteResourceInstance")
+	_, err = s.ResourceClient.DeleteResourceInstance(&resourcecontrollerv2.DeleteResourceInstanceOptions{
 		ID:        ptr.To(instanceID),
 		Recursive: ptr.To(true), // Recursive drops associated buckets/bindings inside it
-	}); err != nil {
+	})
+	endAPICall(err)
+	if err != nil {
 		return fmt.Errorf("failed to execute DeleteResourceInstance API for %s: %w", instanceID, err)
 	}
 

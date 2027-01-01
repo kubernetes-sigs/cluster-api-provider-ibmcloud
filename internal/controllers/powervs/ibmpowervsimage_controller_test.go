@@ -25,6 +25,7 @@ import (
 
 	"github.com/IBM-Cloud/power-go-client/power/models"
 	"github.com/IBM/platform-services-go-sdk/resourcecontrollerv2"
+	"go.opentelemetry.io/otel/codes"
 	"go.uber.org/mock/gomock"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1101,4 +1102,31 @@ func TestIBMPowerVSImageReconciler_Conditions(t *testing.T) {
 		assertConditionV1Beta3(t, got, infrav1.IBMPowerVSImageReadyCondition,
 			metav1.ConditionUnknown, infrav1.IBMPowerVSImageReadyUnknownReason)
 	})
+}
+
+func TestIBMPowerVSImageReconciler_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	rec := setupTestSpanRecorder(t)
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+	mockPVS := mock.NewMockPowerVS(mockCtrl)
+
+	image := baseImage()
+	image.Status.JobID = testJobID
+	scope := newImageScope(image, mockPVS)
+	r := IBMPowerVSImageReconciler{Client: testEnv.Client, Recorder: record.NewFakeRecorder(10)}
+
+	mockPVS.EXPECT().GetJob(gomock.Any(), testJobID).Return(&models.Job{
+		Status: &models.Status{State: ptr.To(string(infrav1.PowerVSImageStateFailed)), Message: "disk error"},
+	}, nil)
+
+	_, err := r.reconcile(ctx, baseCluster(), scope)
+	g.Expect(err).To(HaveOccurred())
+
+	// The IBM Cloud call ends first, so its span is recorded before the parent.
+	spans := rec.Ended()
+	g.Expect(spans).To(HaveLen(2))
+	g.Expect(spans[0].Name()).To(Equal("ibmcloud.powervs.GetJob"))
+	g.Expect(spans[1].Name()).To(Equal("powervs.IBMPowerVSImage.reconcile"))
+	g.Expect(spans[1].Status().Code).To(Equal(codes.Error))
 }

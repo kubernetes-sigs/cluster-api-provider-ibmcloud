@@ -77,6 +77,37 @@ var machineState = prometheus.NewGaugeVec(
 	[]string{namespaceLabel, nameLabel, stateLabel},
 )
 
+// imageState is the resource state gauge for IBMPowerVSImage.
+
+var imageState = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "image_state",
+		Help:      "1 if an IBMPowerVSImage is in the given image state, 0 otherwise.",
+	},
+	[]string{namespaceLabel, nameLabel, stateLabel},
+)
+
+var imageImportTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "image_import_total",
+		Help:      "Total number of IBMPowerVSImage import jobs that reached a terminal state, labelled by result (completed/failed).",
+	},
+	[]string{resultLabel},
+)
+
+// clusterReady is the readiness gauge for IBMPowerVSCluster.
+
+var clusterReady = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "cluster_ready",
+		Help:      "1 if the IBMPowerVSCluster infrastructure is fully provisioned, 0 otherwise.",
+	},
+	[]string{namespaceLabel, nameLabel},
+)
+
 // IBM Cloud API call metrics record latencies and counts for client operations.
 
 var ibmcloudAPICallTotal = prometheus.NewCounterVec(
@@ -140,6 +171,9 @@ func RegisterMetrics() {
 			reconcileDuration,
 			requeueTotal,
 			machineState,
+			imageState,
+			imageImportTotal,
+			clusterReady,
 			ibmcloudAPICallTotal,
 			ibmcloudAPICallDuration,
 			cacheHitsTotal,
@@ -171,6 +205,38 @@ func SetMachineState(ns, name, state string) {
 // DeleteMachineState removes all state series for the given IBMPowerVSMachine.
 func DeleteMachineState(ns, name string) {
 	machineState.DeletePartialMatch(prometheus.Labels{namespaceLabel: ns, nameLabel: name})
+}
+
+// SetImageState marks state as the current state of the given IBMPowerVSImage,
+// removing any previously recorded state series for that image.
+func SetImageState(ns, name, state string) {
+	imageState.DeletePartialMatch(prometheus.Labels{namespaceLabel: ns, nameLabel: name})
+	imageState.WithLabelValues(ns, name, state).Set(1)
+}
+
+// DeleteImageState removes all state series for the given IBMPowerVSImage.
+func DeleteImageState(ns, name string) {
+	imageState.DeletePartialMatch(prometheus.Labels{namespaceLabel: ns, nameLabel: name})
+}
+
+// RecordImageImport increments the image import counter for the given terminal result
+// ("completed" or "failed").
+func RecordImageImport(result string) {
+	imageImportTotal.WithLabelValues(result).Inc()
+}
+
+// SetClusterReady records whether the given IBMPowerVSCluster is fully provisioned.
+func SetClusterReady(ns, name string, ready bool) {
+	v := 0.0
+	if ready {
+		v = 1.0
+	}
+	clusterReady.WithLabelValues(ns, name).Set(v)
+}
+
+// DeleteClusterReady removes the readiness series for the given IBMPowerVSCluster.
+func DeleteClusterReady(ns, name string) {
+	clusterReady.DeleteLabelValues(ns, name)
 }
 
 // ObserveAPICall records the latency and result of an IBM Cloud API call that started at start.

@@ -52,6 +52,7 @@ import (
 	infrav1 "sigs.k8s.io/cluster-api-provider-ibmcloud/api/powervs/v1beta3"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/endpoints"
 	powervsscope "sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/scope/powervs"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 const (
@@ -59,6 +60,21 @@ const (
 	deprecatedStatus          = "deprecated"
 	statusField               = "status"
 	v1beta2Version            = "v1beta2"
+)
+
+// clusterControllerName is the value of the "controller" label on PowerVS cluster metrics.
+const clusterControllerName = "ibmpowervscluster"
+
+// Requeue reasons recorded on the requeue_total metric for the cluster controller.
+const (
+	requeueReasonWorkspacePending          = "workspace_pending"
+	requeueReasonVPCPending                = "vpc_pending"
+	requeueReasonVPCPublicGatewayPending   = "vpc_public_gateway_pending"
+	requeueReasonVPCSubnetPending          = "vpc_subnet_pending"
+	requeueReasonVPCRoutingTablePending    = "vpc_routing_table_pending"
+	requeueReasonTransitGatewayPending     = "transit_gateway_pending"
+	requeueReasonNetworkOrLBNotReady       = "network_or_load_balancer_not_ready"
+	requeueReasonLoadBalancerHostnameEmpty = "load_balancer_hostname_pending"
 )
 
 // IBMPowerVSClusterReconciler reconciles a IBMPowerVSCluster object.
@@ -88,7 +104,14 @@ type componentResult struct {
 
 // Reconcile implements controller runtime Reconciler interface and handles reconcileation logic for IBMPowerVSCluster.
 func (r *IBMPowerVSClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.Reconcile",
+		telemetry.KVP("namespace", req.Namespace),
+		telemetry.KVP("name", req.Name),
+	)
+	defer func() { done(reterr) }()
+
+	start := time.Now()
+	defer func() { telemetry.ObserveReconcile(clusterControllerName, start, reterr) }()
 
 	log.Info("Reconciling IBMPowerVSCluster")
 	defer log.Info("Finished reconciling IBMPowerVSCluster")
@@ -147,7 +170,11 @@ func (r *IBMPowerVSClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 	// Always attempt to Patch the IBMPowerVSCluster object and status after each reconciliation.
 	defer func() {
-		if err := patchIBMPowerVSCluster(ctx, patchHelper, ibmPowerVSCluster); err != nil {
+		_, patchSpan := telemetry.StartSpan(ctx, "powervs.IBMPowerVSCluster.patch")
+		err := patchIBMPowerVSCluster(ctx, patchHelper, ibmPowerVSCluster)
+		telemetry.RecordError(patchSpan, err)
+		patchSpan.End()
+		if err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
@@ -160,8 +187,10 @@ func (r *IBMPowerVSClusterReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	return r.reconcile(ctx, clusterScope)
 }
 
-func (r *IBMPowerVSClusterReconciler) reconcile(ctx context.Context, clusterScope *powervsscope.ClusterScope) (ctrl.Result, error) {
-	log := ctrl.LoggerFrom(ctx)
+func (r *IBMPowerVSClusterReconciler) reconcile(ctx context.Context, clusterScope *powervsscope.ClusterScope) (_ ctrl.Result, reterr error) {
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.reconcile")
+	defer func() { done(reterr) }()
+	defer recordClusterReady(clusterScope.IBMPowerVSCluster)
 
 	// If it's VirtualIP, do the minimal logic and return early.
 	if clusterScope.IBMPowerVSCluster.Spec.Topology == infrav1.PowerVSVirtualIPTopology {
@@ -234,6 +263,7 @@ func (r *IBMPowerVSClusterReconciler) reconcile(ctx context.Context, clusterScop
 		return reconcile.Result{}, fmt.Errorf("failed to reconcile transit gateway: %w", err)
 	} else if requeue {
 		log.Info("Creating a transit gateway is pending, requeuing")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonTransitGatewayPending)
 		return reconcile.Result{RequeueAfter: 1 * time.Minute}, nil
 	}
 
@@ -257,16 +287,18 @@ func (r *IBMPowerVSClusterReconciler) reconcile(ctx context.Context, clusterScop
 	if !conditions.IsTrue(clusterScope.IBMPowerVSCluster, infrav1.NetworkReadyCondition) ||
 		!conditions.IsTrue(clusterScope.IBMPowerVSCluster, infrav1.VPCLoadBalancerReadyCondition) {
 		log.Info("Network or LoadBalancer still not ready, requeuing")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonNetworkOrLBNotReady)
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
 	log.Info("Getting load balancer host")
-	hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+	hostName, err := clusterScope.GetPublicLoadBalancerHostName(ctx)
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to fetch public loadbalancer: %w", err)
 	}
 	if hostName == nil || *hostName == "" {
 		log.Info("LoadBalancer hostname is not yet available, requeuing")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonLoadBalancerHostnameEmpty)
 		return reconcile.Result{RequeueAfter: time.Minute}, nil
 	}
 
@@ -277,9 +309,16 @@ func (r *IBMPowerVSClusterReconciler) reconcile(ctx context.Context, clusterScop
 	return ctrl.Result{}, nil
 }
 
+// recordClusterReady sets the cluster_ready metric from the cluster's provisioned status.
+func recordClusterReady(cluster *infrav1.IBMPowerVSCluster) {
+	provisioned := cluster.Status.Initialization.Provisioned
+	telemetry.SetClusterReady(cluster.Namespace, cluster.Name, provisioned != nil && *provisioned)
+}
+
 func (r *IBMPowerVSClusterReconciler) reconcilePowerVSResources(ctx context.Context, clusterScope *powervsscope.ClusterScope) componentResult {
-	log := ctrl.LoggerFrom(ctx).WithName("powervs")
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.reconcilePowerVSResources")
 	res := componentResult{}
+	defer func() { done(res.err) }()
 
 	log.Info("Reconciling PowerVS resources")
 	defer log.Info("Finished Reconciling PowerVS resources")
@@ -293,6 +332,7 @@ func (r *IBMPowerVSClusterReconciler) reconcilePowerVSResources(ctx context.Cont
 		return res
 	} else if requeue {
 		log.Info("PowerVS workspace creation is pending")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonWorkspacePending)
 		res.requeue = true
 		return res
 	}
@@ -319,8 +359,9 @@ func (r *IBMPowerVSClusterReconciler) reconcilePowerVSResources(ctx context.Cont
 }
 
 func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context, clusterScope *powervsscope.ClusterScope) componentResult {
-	log := ctrl.LoggerFrom(ctx).WithName("vpc")
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.reconcileVPCResources")
 	res := componentResult{}
+	defer func() { done(res.err) }()
 
 	log.Info("Reconciling VPC")
 	if requeue, err := clusterScope.ReconcileVPC(ctx); err != nil {
@@ -331,6 +372,7 @@ func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context,
 		return res
 	} else if requeue {
 		log.Info("VPC creation is pending")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonVPCPending)
 		res.requeue = true
 		return res
 	}
@@ -349,6 +391,7 @@ func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context,
 			return res
 		} else if requeue {
 			log.Info("VPC public gateway creation is pending")
+			telemetry.RecordRequeue(clusterControllerName, requeueReasonVPCPublicGatewayPending)
 			res.requeue = true
 			return res
 		}
@@ -367,6 +410,7 @@ func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context,
 		return res
 	} else if requeue {
 		log.Info("VPC subnet creation is pending")
+		telemetry.RecordRequeue(clusterControllerName, requeueReasonVPCSubnetPending)
 		res.requeue = true
 		return res
 	}
@@ -416,6 +460,7 @@ func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context,
 			return res
 		} else if requeue {
 			log.Info("VPC routing table creation is pending")
+			telemetry.RecordRequeue(clusterControllerName, requeueReasonVPCRoutingTablePending)
 			res.requeue = true
 			return res
 		}
@@ -427,13 +472,19 @@ func (r *IBMPowerVSClusterReconciler) reconcileVPCResources(ctx context.Context,
 	return res
 }
 
-func (r *IBMPowerVSClusterReconciler) reconcileDelete(ctx context.Context, clusterScope *powervsscope.ClusterScope) (ctrl.Result, error) {
-	log := ctrl.LoggerFrom(ctx)
+func (r *IBMPowerVSClusterReconciler) reconcileDelete(ctx context.Context, clusterScope *powervsscope.ClusterScope) (_ ctrl.Result, reterr error) {
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.reconcileDelete")
+	defer func() { done(reterr) }()
 
 	log.Info("Reconciling IBMPowerVSCluster delete ")
 	defer log.Info("Finished reconciling IBMPowerVSCluster delete")
 
 	cluster := clusterScope.IBMPowerVSCluster
+	defer func() {
+		if reterr == nil && !controllerutil.ContainsFinalizer(cluster, infrav1.IBMPowerVSClusterFinalizer) {
+			telemetry.DeleteClusterReady(cluster.Namespace, cluster.Name)
+		}
+	}()
 
 	if result, err := r.deleteIBMPowerVSImage(ctx, clusterScope); err != nil || !result.IsZero() {
 		return result, err
@@ -456,8 +507,9 @@ func (r *IBMPowerVSClusterReconciler) reconcileDelete(ctx context.Context, clust
 }
 
 // deleteClusterResources deletes all VPC and PowerVS infrastructure resources in dependency order.
-func (r *IBMPowerVSClusterReconciler) deleteClusterResources(ctx context.Context, clusterScope *powervsscope.ClusterScope) (ctrl.Result, error) {
-	log := ctrl.LoggerFrom(ctx)
+func (r *IBMPowerVSClusterReconciler) deleteClusterResources(ctx context.Context, clusterScope *powervsscope.ClusterScope) (_ ctrl.Result, reterr error) {
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSCluster.deleteClusterResources")
+	defer func() { done(reterr) }()
 	var allErrs []error
 
 	log.Info("Deleting transit gateway")
