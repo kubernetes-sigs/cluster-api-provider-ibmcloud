@@ -296,7 +296,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 			},
 		}
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(BeNil())
 		g.Expect(err).To(BeNil())
 	})
@@ -318,7 +318,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 			},
 		}
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(Equal(ptr.To("lb-hostname")))
 		g.Expect(err).To(BeNil())
 	})
@@ -349,7 +349,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 			},
 		}
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(BeNil())
 		g.Expect(err).To(BeNil())
 	})
@@ -380,7 +380,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 			},
 		}
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(Equal(ptr.To("lb-hostname")))
 		g.Expect(err).To(BeNil())
 	})
@@ -419,7 +419,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 			},
 		}
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(Equal(ptr.To("lb2-hostname")))
 		g.Expect(err).To(BeNil())
 	})
@@ -454,7 +454,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 		}
 		mockVPC.EXPECT().GetLoadBalancer(gomock.Any()).Return(lb, &core.DetailedResponse{}, nil)
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(Equal(ptr.To("lb-hostname")))
 		g.Expect(err).To(BeNil())
 	})
@@ -487,7 +487,7 @@ func TestGetPublicLoadBalancerHostName(t *testing.T) {
 
 		mockVPC.EXPECT().GetLoadBalancer(gomock.Any()).Return(nil, &core.DetailedResponse{}, errors.New("failed to get the load balancer"))
 
-		hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(hostName).To(BeNil())
 		g.Expect(err).ToNot(BeNil())
 	})
@@ -5334,7 +5334,7 @@ func TestReconcileSubnetReference(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		_, err := clusterScope.reconcileSubnetReference(infrav1.ResourceIdentifier{})
+		_, err := clusterScope.reconcileSubnetReference(context.Background(), infrav1.ResourceIdentifier{})
 		g.Expect(err).To(MatchError(ContainSubstring("ID or Name defined")))
 	})
 
@@ -5347,7 +5347,7 @@ func TestReconcileSubnetReference(t *testing.T) {
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
 		mockVPC.EXPECT().GetSubnet(gomock.Any()).Return(nil, nil, fmt.Errorf("API error"))
-		_, err := clusterScope.reconcileSubnetReference(infrav1.ResourceIdentifier{ID: "subnet-id"})
+		_, err := clusterScope.reconcileSubnetReference(context.Background(), infrav1.ResourceIdentifier{ID: "subnet-id"})
 		g.Expect(err).To(MatchError(ContainSubstring("failed fetching referenced subnet")))
 	})
 
@@ -5362,7 +5362,7 @@ func TestReconcileSubnetReference(t *testing.T) {
 		mockVPC.EXPECT().GetSubnet(gomock.Any()).Return(
 			&vpcv1.Subnet{ID: ptr.To("subnet-id"), Name: ptr.To("my-subnet")}, nil, nil,
 		)
-		subnet, err := clusterScope.reconcileSubnetReference(infrav1.ResourceIdentifier{ID: "subnet-id"})
+		subnet, err := clusterScope.reconcileSubnetReference(context.Background(), infrav1.ResourceIdentifier{ID: "subnet-id"})
 		g.Expect(err).To(BeNil())
 		g.Expect(subnet.ID).To(Equal(ptr.To("subnet-id")))
 	})
@@ -5378,7 +5378,7 @@ func TestReconcileSubnetReference(t *testing.T) {
 		mockVPC.EXPECT().GetVPCSubnetByName("my-subnet").Return(
 			&vpcv1.Subnet{ID: ptr.To("subnet-id"), Name: ptr.To("my-subnet")}, nil,
 		)
-		subnet, err := clusterScope.reconcileSubnetReference(infrav1.ResourceIdentifier{Name: "my-subnet"})
+		subnet, err := clusterScope.reconcileSubnetReference(context.Background(), infrav1.ResourceIdentifier{Name: "my-subnet"})
 		g.Expect(err).To(BeNil())
 		g.Expect(subnet.Name).To(Equal(ptr.To("my-subnet")))
 	})
@@ -5409,7 +5409,7 @@ func TestReconcileSubnetProvision(t *testing.T) {
 		mockVPC.EXPECT().GetVPCSubnetByName("my-subnet").Return(
 			&vpcv1.Subnet{ID: ptr.To("subnet-id"), Name: ptr.To("my-subnet")}, nil,
 		)
-		subnet, err := clusterScope.reconcileSubnetProvision("my-subnet", "us-south-1")
+		subnet, err := clusterScope.reconcileSubnetProvision(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(BeNil())
 		g.Expect(subnet.ID).To(Equal(ptr.To("subnet-id")))
 	})
@@ -5435,7 +5435,7 @@ func TestReconcileSubnetProvision(t *testing.T) {
 		mockVPC.EXPECT().CreateSubnet(gomock.Any()).Return(
 			&vpcv1.Subnet{ID: ptr.To("new-subnet-id"), Name: ptr.To("my-subnet")}, nil, nil,
 		)
-		subnet, err := clusterScope.reconcileSubnetProvision("my-subnet", "us-south-1")
+		subnet, err := clusterScope.reconcileSubnetProvision(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(BeNil())
 		g.Expect(subnet.ID).To(Equal(ptr.To("new-subnet-id")))
 	})
@@ -7199,7 +7199,7 @@ func TestFetchVPCCRNNilCRN(t *testing.T) {
 		mockVPC.EXPECT().GetVPC(gomock.Any()).Return(
 			&vpcv1.VPC{ID: ptr.To("vpc-id"), CRN: nil}, nil, nil,
 		)
-		crn, err := clusterScope.fetchVPCCRN()
+		crn, err := clusterScope.fetchVPCCRN(context.Background())
 		g.Expect(err).To(BeNil())
 		g.Expect(crn).To(BeNil())
 	})
@@ -7233,7 +7233,7 @@ func TestFetchPowerVSWorkspaceCRNNil(t *testing.T) {
 		mockResourceController.EXPECT().GetResourceInstance(gomock.Any()).Return(
 			&resourcecontrollerv2.ResourceInstance{CRN: nil}, nil, nil,
 		)
-		crn, err := clusterScope.fetchPowerVSWorkspaceCRN()
+		crn, err := clusterScope.fetchPowerVSWorkspaceCRN(context.Background())
 		g.Expect(err).To(MatchError(ContainSubstring("CRN is empty")))
 		g.Expect(crn).To(BeNil())
 	})
@@ -7567,7 +7567,7 @@ func TestCreateVPCSubnetNilResponse(t *testing.T) {
 			},
 		}
 		mockVPC.EXPECT().CreateSubnet(gomock.Any()).Return(nil, nil, nil)
-		subnet, err := clusterScope.createVPCSubnet("my-subnet", "us-south-1")
+		subnet, err := clusterScope.createVPCSubnet(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(MatchError(ContainSubstring("nil response")))
 		g.Expect(subnet).To(BeNil())
 	})
@@ -7581,7 +7581,7 @@ func TestCreateVPCSubnetNilResponse(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		subnet, err := clusterScope.createVPCSubnet("my-subnet", "us-south-1")
+		subnet, err := clusterScope.createVPCSubnet(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(MatchError(ContainSubstring("resource group ID is empty")))
 		g.Expect(subnet).To(BeNil())
 	})
@@ -7688,7 +7688,7 @@ func TestReconcileSubnetProvisionError(t *testing.T) {
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
 		mockVPC.EXPECT().GetVPCSubnetByName("my-subnet").Return(nil, fmt.Errorf("API error"))
-		subnet, err := clusterScope.reconcileSubnetProvision("my-subnet", "us-south-1")
+		subnet, err := clusterScope.reconcileSubnetProvision(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(MatchError(ContainSubstring("failed checking subnet presence")))
 		g.Expect(subnet).To(BeNil())
 	})
@@ -9288,7 +9288,7 @@ func TestGetPublicLoadBalancerHostNameProvisionedPrivate(t *testing.T) {
 		},
 	}
 
-	hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+	hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(hostName).To(BeNil())
 }
@@ -9329,7 +9329,7 @@ func TestGetPublicLoadBalancerHostNameRouteModePrivate(t *testing.T) {
 		},
 	}
 
-	hostName, err := clusterScope.GetPublicLoadBalancerHostName()
+	hostName, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(hostName).ToNot(BeNil())
 	g.Expect(*hostName).To(Equal("nlb.host"))
@@ -9367,7 +9367,7 @@ func TestGetPublicLoadBalancerHostNamePublicPreferredOverRouteMode(t *testing.T)
 			},
 		},
 	}
-	hostName, err := scope.GetPublicLoadBalancerHostName()
+	hostName, err := scope.GetPublicLoadBalancerHostName(context.Background())
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(hostName).To(BeNil()) // requeue, never return the private NLB
 
@@ -9375,7 +9375,7 @@ func TestGetPublicLoadBalancerHostNamePublicPreferredOverRouteMode(t *testing.T)
 		scope.IBMPowerVSCluster.Status.LoadBalancers,
 		infrav1.LoadBalancerStatus{Name: "public-lb", Hostname: "public.host"},
 	)
-	hostName, err = scope.GetPublicLoadBalancerHostName()
+	hostName, err = scope.GetPublicLoadBalancerHostName(context.Background())
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(hostName).ToNot(BeNil())
 	g.Expect(*hostName).To(Equal("public.host"))
@@ -9830,7 +9830,7 @@ func TestCreateVPCBranches(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		_, err := clusterScope.createVPC("my-vpc")
+		_, err := clusterScope.createVPC(context.Background(), "my-vpc")
 		g.Expect(err).To(MatchError(ContainSubstring("resource group ID")))
 	})
 
@@ -9862,7 +9862,7 @@ func TestCreateVPCBranches(t *testing.T) {
 		mockVPC.EXPECT().CreateSecurityGroupRule(gomock.Any()).Return(
 			nil, nil, fmt.Errorf("sg rule creation failed"),
 		)
-		_, err := clusterScope.createVPC("my-vpc")
+		_, err := clusterScope.createVPC(context.Background(), "my-vpc")
 		g.Expect(err).To(MatchError(ContainSubstring("error creating security group rule")))
 	})
 }
@@ -9890,7 +9890,7 @@ func TestCreateVPCSubnetBranches(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		_, err := clusterScope.createVPCSubnet("my-subnet", "us-south-1")
+		_, err := clusterScope.createVPCSubnet(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(MatchError(ContainSubstring("resource group ID is empty")))
 	})
 
@@ -9910,7 +9910,7 @@ func TestCreateVPCSubnetBranches(t *testing.T) {
 				// Status.VPC.ID is empty
 			},
 		}
-		_, err := clusterScope.createVPCSubnet("my-subnet", "us-south-1")
+		_, err := clusterScope.createVPCSubnet(context.Background(), "my-subnet", "us-south-1")
 		g.Expect(err).To(MatchError(ContainSubstring("managing VPC ID is not found")))
 	})
 }
@@ -9938,7 +9938,7 @@ func TestReconcileSubnetReferenceNeitherIDNorName(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		_, err := clusterScope.reconcileSubnetReference(infrav1.ResourceIdentifier{})
+		_, err := clusterScope.reconcileSubnetReference(context.Background(), infrav1.ResourceIdentifier{})
 		g.Expect(err).To(MatchError(ContainSubstring("must have either ID or Name defined")))
 	})
 }
@@ -10536,7 +10536,7 @@ func TestFetchVPCCRNBranches(t *testing.T) {
 			IBMVPCClient:      mockVPC,
 			IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{},
 		}
-		_, err := clusterScope.fetchVPCCRN()
+		_, err := clusterScope.fetchVPCCRN(context.Background())
 		g.Expect(err).To(MatchError(ContainSubstring("failed to fetch VPC ID")))
 	})
 
@@ -10554,7 +10554,7 @@ func TestFetchVPCCRNBranches(t *testing.T) {
 			},
 		}
 		mockVPC.EXPECT().GetVPC(gomock.Any()).Return(nil, nil, fmt.Errorf("API error"))
-		_, err := clusterScope.fetchVPCCRN()
+		_, err := clusterScope.fetchVPCCRN(context.Background())
 		g.Expect(err).To(MatchError(ContainSubstring("API error")))
 	})
 }
@@ -10775,7 +10775,7 @@ func TestGetPublicLoadBalancerHostNameReferenceByID(t *testing.T) {
 				Name: ptr.To("my-lb"),
 			}, nil, nil,
 		)
-		hostname, err := clusterScope.GetPublicLoadBalancerHostName()
+		hostname, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(err).To(BeNil())
 		g.Expect(hostname).NotTo(BeNil())
 		g.Expect(*hostname).To(Equal("lb.example.com"))
@@ -10805,7 +10805,7 @@ func TestGetPublicLoadBalancerHostNameReferenceByID(t *testing.T) {
 			},
 		}
 		mockVPC.EXPECT().GetLoadBalancer(gomock.Any()).Return(nil, nil, fmt.Errorf("API error"))
-		_, err := clusterScope.GetPublicLoadBalancerHostName()
+		_, err := clusterScope.GetPublicLoadBalancerHostName(context.Background())
 		g.Expect(err).To(MatchError(ContainSubstring("failed to fetch referenced load balancer")))
 	})
 }
@@ -13055,4 +13055,41 @@ func TestReconcileSubnetPublicGateway(t *testing.T) {
 		g.Expect(err).ToNot(BeNil())
 		g.Expect(res).To(BeNil())
 	})
+}
+
+func TestClusterScope_Telemetry(t *testing.T) {
+	g := NewWithT(t)
+	mockCtrl := gomock.NewController(t)
+	defer mockCtrl.Finish()
+
+	rec := setupTestSpanRecorder(t)
+	mockVpc := mock.NewMockVpc(mockCtrl)
+	mockVpc.EXPECT().GetSecurityGroup(gomock.Any()).Return(&vpcv1.SecurityGroup{
+		ID:   ptr.To("sc-id"),
+		Name: ptr.To("sc"),
+	}, nil, nil)
+	mockVpc.EXPECT().DeleteSecurityGroup(gomock.Any()).Return(&core.DetailedResponse{}, nil)
+
+	clusterScope := &ClusterScope{
+		IBMVPCClient: mockVpc,
+		IBMPowerVSCluster: &infrav1.IBMPowerVSCluster{
+			Spec: infrav1.IBMPowerVSClusterSpec{
+				VPCSecurityGroups: []infrav1.VPCSecurityGroupSource{
+					{Type: infrav1.SourceTypeProvision, Provision: infrav1.VPCSecurityGroupProvision{Name: "sc"}},
+				},
+			},
+			Status: infrav1.IBMPowerVSClusterStatus{
+				VPCSecurityGroups: []infrav1.VPCSecurityGroupStatus{{ID: "sc-id", Name: "sc"}},
+			},
+		},
+	}
+
+	g.Expect(clusterScope.DeleteVPCSecurityGroups(context.Background())).To(Succeed())
+
+	// The IBM Cloud calls end first, so their spans are recorded before the parent.
+	spans := rec.Ended()
+	g.Expect(spans).To(HaveLen(3))
+	g.Expect(spans[0].Name()).To(Equal("ibmcloud.vpc.GetSecurityGroup"))
+	g.Expect(spans[1].Name()).To(Equal("ibmcloud.vpc.DeleteSecurityGroup"))
+	g.Expect(spans[2].Name()).To(Equal("powervs.ClusterScope.DeleteVPCSecurityGroups"))
 }

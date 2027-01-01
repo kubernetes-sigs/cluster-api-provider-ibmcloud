@@ -78,6 +78,8 @@ const (
 	serviceNameVPC                = "vpc"
 	serviceNameCOS                = "cos"
 	serviceNameResourceController = "resourcecontroller"
+	serviceNameResourceManager    = "resourcemanager"
+	serviceNameTransitGateway     = "transitgateway"
 	cacheNameSystemType           = "systemtype"
 )
 

@@ -45,10 +45,29 @@ import (
 	infrav1 "sigs.k8s.io/cluster-api-provider-ibmcloud/api/powervs/v1beta3"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/endpoints"
 	powervsscope "sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/scope/powervs"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 const (
 	ibmPowerVSClusterKind = "IBMPowerVSCluster"
+)
+
+// imageControllerName is the value of the "controller" label on PowerVS image metrics.
+const imageControllerName = "ibmpowervsimage"
+
+// Values of the "result" label on the image import metric.
+const (
+	imageImportResultCompleted = "completed"
+	imageImportResultFailed    = "failed"
+)
+
+// Requeue reasons recorded on the requeue_total metric for the image controller.
+const (
+	requeueReasonImportJobStatusUnknown = "import_job_status_unknown"
+	requeueReasonImportJobQueued        = "import_job_queued"
+	requeueReasonImportJobInProgress    = "import_job_in_progress"
+	requeueReasonImageQueued            = "image_queued"
+	requeueReasonImageNotReady          = "image_not_ready"
 )
 
 // IBMPowerVSImageReconciler reconciles a IBMPowerVSImage object.
@@ -65,7 +84,15 @@ type IBMPowerVSImageReconciler struct {
 
 // Reconcile implements controller runtime Reconciler interface and handles reconciliation logic for IBMPowerVSImage.
 func (r *IBMPowerVSImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSImage.Reconcile",
+		telemetry.KVP("namespace", req.Namespace),
+		telemetry.KVP("name", req.Name),
+	)
+	defer func() { done(reterr) }()
+
+	start := time.Now()
+	defer func() { telemetry.ObserveReconcile(imageControllerName, start, reterr) }()
+
 	log.Info("Reconciling IBMPowerVSImage")
 	defer log.Info("Finished reconciling IBMPowerVSImage")
 
@@ -114,7 +141,11 @@ func (r *IBMPowerVSImageReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	// Always attempt to Patch the IBMPowerVSImage object and status after each reconciliation.
 	defer func() {
-		if err := patchIBMPowerVSImage(ctx, patchHelper, ibmPowerVSImage); err != nil {
+		_, patchSpan := telemetry.StartSpan(ctx, "powervs.IBMPowerVSImage.patch")
+		err := patchIBMPowerVSImage(ctx, patchHelper, ibmPowerVSImage)
+		telemetry.RecordError(patchSpan, err)
+		patchSpan.End()
+		if err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
@@ -137,8 +168,14 @@ func (r *IBMPowerVSImageReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	return r.reconcile(ctx, cluster, imageScope)
 }
 
-func (r *IBMPowerVSImageReconciler) reconcile(ctx context.Context, cluster *infrav1.IBMPowerVSCluster, imageScope *powervsscope.ImageScope) (ctrl.Result, error) {
-	log := ctrl.LoggerFrom(ctx)
+func (r *IBMPowerVSImageReconciler) reconcile(ctx context.Context, cluster *infrav1.IBMPowerVSCluster, imageScope *powervsscope.ImageScope) (_ ctrl.Result, reterr error) {
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSImage.reconcile")
+	defer func() { done(reterr) }()
+	defer func() {
+		if state := imageScope.GetImageState(); state != "" {
+			telemetry.SetImageState(imageScope.IBMPowerVSImage.Namespace, imageScope.IBMPowerVSImage.Name, string(state))
+		}
+	}()
 
 	// 1. Ensure Labels and Ownership
 	if imageScope.IBMPowerVSImage.Labels == nil {
@@ -165,7 +202,9 @@ func (r *IBMPowerVSImageReconciler) reconcile(ctx context.Context, cluster *infr
 
 	// 3. Import Job Polling Flow
 	if jobID := imageScope.GetJobID(); jobID != "" {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetJob")
 		job, err := imageScope.IBMPowerVSClient.GetJob(ctx, jobID)
+		endAPICall(err)
 		if err != nil {
 			log.Info("Unable to get job details", "jobID", jobID)
 			return ctrl.Result{RequeueAfter: 2 * time.Minute}, err
@@ -173,28 +212,40 @@ func (r *IBMPowerVSImageReconciler) reconcile(ctx context.Context, cluster *infr
 
 		if job.Status == nil || job.Status.State == nil {
 			log.Info("Job status or state is currently nil, requeuing", "jobID", jobID)
+			telemetry.RecordRequeue(imageControllerName, requeueReasonImportJobStatusUnknown)
 			return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
 		}
 
+		// The job stays queryable after the import, so only count a terminal state when the
+		// image moves into it from another state and not on every subsequent poll.
+		previousState := imageScope.GetImageState()
 		imageScope.SetImageState(*job.Status.State)
 
 		log.Info("Polling import job", "jobID", jobID, "state", *job.Status.State)
 		switch imageScope.GetImageState() {
 		case infrav1.PowerVSImageStateCompleted:
 			log.Info("Import job completed, proceeding to reconcile image", "jobID", jobID)
+			if previousState != infrav1.PowerVSImageStateACTIVE && previousState != infrav1.PowerVSImageStateCompleted {
+				telemetry.RecordImageImport(imageImportResultCompleted)
+			}
 			r.markCondition(imageScope.IBMPowerVSImage, infrav1.IBMPowerVSImageReadyCondition, infrav1.ImageImportedV1Beta2Condition, metav1.ConditionTrue, infrav1.IBMPowerVSImageReadyReason, clusterv1.ConditionSeverityInfo, "")
 
 		case infrav1.PowerVSImageStateFailed:
+			if previousState != infrav1.PowerVSImageStateFailed {
+				telemetry.RecordImageImport(imageImportResultFailed)
+			}
 			r.markCondition(imageScope.IBMPowerVSImage, infrav1.IBMPowerVSImageReadyCondition, infrav1.ImageImportedV1Beta2Condition, metav1.ConditionFalse, infrav1.IBMPowerVSImageImportFailedReason, clusterv1.ConditionSeverityError, job.Status.Message)
 			return ctrl.Result{RequeueAfter: 2 * time.Minute}, fmt.Errorf("failed to import image: %s", job.Status.Message)
 
 		case infrav1.PowerVSImageStateQueued:
 			r.markCondition(imageScope.IBMPowerVSImage, infrav1.IBMPowerVSImageReadyCondition, infrav1.ImageImportedV1Beta2Condition, metav1.ConditionFalse, infrav1.IBMPowerVSImageQueuedReason, clusterv1.ConditionSeverityInfo, job.Status.Message)
+			telemetry.RecordRequeue(imageControllerName, requeueReasonImportJobQueued)
 			return ctrl.Result{RequeueAfter: 2 * time.Minute}, nil
 
 		default: // Importing
 			imageScope.SetImageState(string(infrav1.PowerVSImageStateImporting))
 			r.markCondition(imageScope.IBMPowerVSImage, infrav1.IBMPowerVSImageReadyCondition, infrav1.ImageImportedV1Beta2Condition, metav1.ConditionFalse, infrav1.IBMPowerVSImageNotReadyReason, clusterv1.ConditionSeverityInfo, job.Status.Message)
+			telemetry.RecordRequeue(imageControllerName, requeueReasonImportJobInProgress)
 			return ctrl.Result{RequeueAfter: 2 * time.Minute}, nil
 		}
 	}
@@ -216,10 +267,13 @@ func (r *IBMPowerVSImageReconciler) reconcile(ctx context.Context, cluster *infr
 }
 
 func (r *IBMPowerVSImageReconciler) reconcileImage(ctx context.Context, img *models.ImageReference, imageScope *powervsscope.ImageScope) (_ ctrl.Result, reterr error) {
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSImage.reconcileImage")
+	defer func() { done(reterr) }()
 
 	if img != nil && img.ImageID != nil {
+		endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetImage")
 		image, err := imageScope.IBMPowerVSClient.GetImage(ctx, *img.ImageID)
+		endAPICall(err)
 		if err != nil {
 			log.Info("Unable to get image details", "imageID", *img.ImageID)
 			return ctrl.Result{}, err
@@ -232,6 +286,7 @@ func (r *IBMPowerVSImageReconciler) reconcileImage(ctx context.Context, img *mod
 		switch imageScope.GetImageState() {
 		case infrav1.PowerVSImageStateQueued:
 			r.markCondition(imageScope.IBMPowerVSImage, infrav1.IBMPowerVSImageReadyCondition, infrav1.ImageReadyV1Beta2Condition, metav1.ConditionFalse, infrav1.IBMPowerVSImageNotReadyReason, clusterv1.ConditionSeverityWarning, "Image is queued")
+			telemetry.RecordRequeue(imageControllerName, requeueReasonImageQueued)
 			return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
 
 		case infrav1.PowerVSImageStateACTIVE:
@@ -246,6 +301,7 @@ func (r *IBMPowerVSImageReconciler) reconcileImage(ctx context.Context, img *mod
 
 	if !imageScope.IsImageActive() {
 		log.Info("Image is not yet ready, requeue", "state", imageScope.GetImageState())
+		telemetry.RecordRequeue(imageControllerName, requeueReasonImageNotReady)
 		return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
 	}
 
@@ -253,7 +309,9 @@ func (r *IBMPowerVSImageReconciler) reconcileImage(ctx context.Context, img *mod
 }
 
 func (r *IBMPowerVSImageReconciler) reconcileDelete(ctx context.Context, scope *powervsscope.ImageScope) (_ ctrl.Result, reterr error) {
-	log := ctrl.LoggerFrom(ctx)
+	ctx, log, done := telemetry.StartSpanWithLogger(ctx, "powervs.IBMPowerVSImage.reconcileDelete")
+	defer func() { done(reterr) }()
+
 	log.Info("Reconciling IBMPowerVSImage delete")
 
 	// 1. Signal that deletion is in progress
@@ -263,6 +321,7 @@ func (r *IBMPowerVSImageReconciler) reconcileDelete(ctx context.Context, scope *
 	defer func() {
 		if reterr == nil {
 			log.Info("IBMPowerVSImage deleted, removing finalizer")
+			telemetry.DeleteImageState(scope.IBMPowerVSImage.Namespace, scope.IBMPowerVSImage.Name)
 			controllerutil.RemoveFinalizer(scope.IBMPowerVSImage, infrav1.IBMPowerVSImageFinalizer)
 		}
 	}()

@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/endpoints"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/powervs"
 	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/cloud/services/resourcecontroller"
+	"sigs.k8s.io/cluster-api-provider-ibmcloud/pkg/telemetry"
 )
 
 // BucketAccess indicates if the bucket has public or private access public access.
@@ -71,10 +72,16 @@ type ImageScope struct {
 }
 
 // NewPowerVSImageScope creates a new ImageScope from the supplied parameters.
-func NewPowerVSImageScope(ctx context.Context, params ImageScopeParams) (*ImageScope, error) {
+func NewPowerVSImageScope(ctx context.Context, params ImageScopeParams) (_ *ImageScope, reterr error) {
 	if err := params.validate(); err != nil {
 		return nil, err
 	}
+
+	ctx, span := telemetry.StartSpan(ctx, "powervs.NewPowerVSImageScope")
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
 
 	scope := &ImageScope{
 		Client:          params.Client,
@@ -107,7 +114,10 @@ func (p *ImageScopeParams) validate() error {
 func (s *ImageScope) initClients(ctx context.Context, params *ImageScopeParams) error {
 	log := ctrl.LoggerFrom(ctx)
 
+	_, authSpan := telemetry.StartSpan(ctx, "powervs.initClients.GetAuthenticator")
 	auth, err := params.ClientBuilder.GetAuthenticator(ctx)
+	telemetry.RecordError(authSpan, err)
+	authSpan.End()
 	if err != nil {
 		return fmt.Errorf("failed to create authenticator: %w", err)
 	}
@@ -134,7 +144,10 @@ func (s *ImageScope) initClients(ctx context.Context, params *ImageScopeParams) 
 	opts.WorkspaceID = workspaceID
 	opts.Zone = workspaceZone
 
+	_, pvsSpan := telemetry.StartSpan(ctx, "powervs.initClients.GetPowerVSClient")
 	s.IBMPowerVSClient, err = params.ClientBuilder.GetPowerVSClient(ctx, opts)
+	telemetry.RecordError(pvsSpan, err)
+	pvsSpan.End()
 	if err != nil {
 		return fmt.Errorf("failed to create PowerVS client: %w", err)
 	}
@@ -144,7 +157,7 @@ func (s *ImageScope) initClients(ctx context.Context, params *ImageScopeParams) 
 }
 
 // resolveWorkspace figures out which workspace this image should belong to, validates it, and returns the ID and Zone.
-func (s *ImageScope) resolveWorkspace(_ context.Context, specZone string) (string, string, error) {
+func (s *ImageScope) resolveWorkspace(ctx context.Context, specZone string) (string, string, error) {
 	var workspaceID string
 
 	// 1. Check if we were given an explicit ID or need to resolve a Name
@@ -163,7 +176,9 @@ func (s *ImageScope) resolveWorkspace(_ context.Context, specZone string) (strin
 			ResourcePlanID: resourcecontroller.PowerVSResourcePlanID,
 		}
 
+		endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstanceByFilter")
 		workspace, err := s.ResourceClient.GetResourceInstanceByFilter(filter)
+		endAPICall(err)
 		if err != nil {
 			return "", "", fmt.Errorf("failed to look up workspace name %q: %w", workspaceName, err)
 		}
@@ -178,9 +193,11 @@ func (s *ImageScope) resolveWorkspace(_ context.Context, specZone string) (strin
 	}
 
 	// 2. Fetch the concrete resource to get the RegionID (which is the PowerVS Zone)
+	endAPICall := telemetry.StartAPICall(ctx, serviceNameResourceController, "GetResourceInstance")
 	res, _, err := s.ResourceClient.GetResourceInstance(&resourcecontrollerv2.GetResourceInstanceOptions{
 		ID: &workspaceID,
 	})
+	endAPICall(err)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to get resource instance by ID %q: %w", workspaceID, err)
 	}
@@ -192,7 +209,15 @@ func (s *ImageScope) resolveWorkspace(_ context.Context, specZone string) (strin
 }
 
 // GetOrImportImage verifies if the image exists, and if not, triggers a COS import job.
-func (s *ImageScope) GetOrImportImage(ctx context.Context) (*models.ImageReference, *models.JobReference, error) {
+func (s *ImageScope) GetOrImportImage(ctx context.Context) (_ *models.ImageReference, _ *models.JobReference, reterr error) {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ImageScope.GetOrImportImage",
+		telemetry.KVP("image.name", s.IBMPowerVSImage.Name),
+	)
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
 	log := ctrl.LoggerFrom(ctx)
 	imageSpec := s.IBMPowerVSImage.Spec
 	imageName := s.IBMPowerVSImage.Name
@@ -237,7 +262,9 @@ func (s *ImageScope) GetOrImportImage(ctx context.Context) (*models.ImageReferen
 		body.StorageType = string(imageSpec.StorageType)
 	}
 
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "CreateCosImage")
 	jobRef, err := s.IBMPowerVSClient.CreateCosImage(ctx, body)
+	endAPICall(err)
 	if err != nil {
 		s.Recorder.Eventf(s.IBMPowerVSImage, corev1.EventTypeWarning, "FailedCreateImageImportJob", "Failed image import job creation: %v", err)
 		return nil, nil, fmt.Errorf("failed to create COS image import job: %w", err)
@@ -249,13 +276,24 @@ func (s *ImageScope) GetOrImportImage(ctx context.Context) (*models.ImageReferen
 }
 
 // DeleteImage will delete the image.
-func (s *ImageScope) DeleteImage(ctx context.Context) error {
+func (s *ImageScope) DeleteImage(ctx context.Context) (reterr error) {
 	imageID := s.GetImageID()
 	if imageID == "" {
 		return nil
 	}
 
-	if err := s.IBMPowerVSClient.DeleteImage(ctx, imageID); err != nil {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ImageScope.DeleteImage",
+		telemetry.KVP("image.id", imageID),
+	)
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "DeleteImage")
+	err := s.IBMPowerVSClient.DeleteImage(ctx, imageID)
+	endAPICall(err)
+	if err != nil {
 		s.Recorder.Eventf(s.IBMPowerVSImage, corev1.EventTypeWarning, "FailedDeleteImage", "Failed image deletion: %v", err)
 		return fmt.Errorf("failed to delete PowerVS image %s: %w", imageID, err)
 	}
@@ -265,13 +303,24 @@ func (s *ImageScope) DeleteImage(ctx context.Context) error {
 }
 
 // DeleteImportJob will delete the image import job.
-func (s *ImageScope) DeleteImportJob(ctx context.Context) error {
+func (s *ImageScope) DeleteImportJob(ctx context.Context) (reterr error) {
 	jobID := s.GetJobID()
 	if jobID == "" {
 		return nil
 	}
 
-	if err := s.IBMPowerVSClient.DeleteJob(ctx, jobID); err != nil {
+	ctx, span := telemetry.StartSpan(ctx, "powervs.ImageScope.DeleteImportJob",
+		telemetry.KVP("job.id", jobID),
+	)
+	defer func() {
+		telemetry.RecordError(span, reterr)
+		span.End()
+	}()
+
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "DeleteJob")
+	err := s.IBMPowerVSClient.DeleteJob(ctx, jobID)
+	endAPICall(err)
+	if err != nil {
 		s.Recorder.Eventf(s.IBMPowerVSImage, corev1.EventTypeWarning, "FailedDeleteImageImportJob", "Failed image import job deletion: %v", err)
 		return fmt.Errorf("failed to delete COS image import job %s: %w", jobID, err)
 	}
@@ -325,7 +374,9 @@ func (s *ImageScope) GetJobID() string {
 // ensureImageUnique checks whether an image with the given name already exists
 // in the workspace. Returns the existing reference if found, nil otherwise.
 func (s *ImageScope) ensureImageUnique(ctx context.Context, imageName string) (*models.ImageReference, error) {
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "ListImages")
 	images, err := s.IBMPowerVSClient.ListImages(ctx)
+	endAPICall(err)
 	if err != nil {
 		return nil, err
 	}
@@ -339,5 +390,8 @@ func (s *ImageScope) ensureImageUnique(ctx context.Context, imageName string) (*
 
 // getImportJob returns the current COS image import job for the workspace.
 func (s *ImageScope) getImportJob(ctx context.Context) (*models.Job, error) {
-	return s.IBMPowerVSClient.GetCosImages(ctx, s.workspaceID)
+	endAPICall := telemetry.StartAPICall(ctx, serviceNamePowerVS, "GetCosImages")
+	job, err := s.IBMPowerVSClient.GetCosImages(ctx, s.workspaceID)
+	endAPICall(err)
+	return job, err
 }
